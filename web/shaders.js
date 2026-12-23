@@ -957,12 +957,13 @@ void main() {
     }
     if (uShaftsOn > .5) c += flowerShafts(EYE, d) * (.45 + .22 * uRealism);
     if (uRealism > .01) {
-        // Diamond snow-sparkle glint & faint subsurface caustic shimmer beneath the ice
-        vec2 spCell = floor(g * 16.0);
+        // Delicate pinpoint diamond ice glints & faint subsurface caustic shimmer beneath the ice
+        vec2 spG = g * 18.0, spCell = floor(spG), spF = fract(spG) - .5;
         float shh = h2(spCell + 91.7);
-        if (shh > .972) {
+        if (shh > .968) {
             float tw = pow(max(sin(shh * 420. + T * 3.1 + dot(d.xz, vec2(17., 23.))), 0.), 10.);
-            c += vec3(.85, 1.15, 1.55) * tw * (.35 + .65 * nr) * uRealism * .65;
+            float dotG = exp(-dot(spF, spF) * 34.);
+            c += vec3(.85, 1.15, 1.55) * tw * dotG * (.35 + .65 * nr) * uRealism * .95;
         }
         float caust = pow(vn(g * 2.8 + vec2(T * .09, -T * .06)) * vn(g * 3.7 - vec2(T * .07, T * .08)), 2.);
         c += mix(AU1, vec3(.14, .48, .85), .55) * caust * nr * (LOW * .4 + .6 * A) * uRealism * .09;

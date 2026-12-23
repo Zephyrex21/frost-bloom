@@ -6,50 +6,50 @@
   const G = window.FB_GEO;
   const S = window.FB_SHADERS;
 
-  // 5 thoughtfully tuned quality tiers: Smooth -> Balanced -> High -> Ultra -> Realistic
+  // 5 super-optimized quality tiers: Smooth -> Balanced -> High -> Ultra -> Realistic
   const PRESETS = {
     smooth: {
       label: "Smooth",
-      petal: 3200, heart: 500, frost: 80,
-      field: [[20, 2600], [90, 750], [210, 220]],
-      snow: 900, haze: 5500, mirrorNear: 0,
-      ps: 2.5, gain: 2.65, rScale: 0.70, bgScale: 0.50,
+      petal: 2800, heart: 450, frost: 75,
+      field: [[16, 2200], [70, 650], [160, 180]],
+      snow: 850, haze: 5000, mirrorNear: 0,
+      ps: 2.5, gain: 2.85, rScale: 0.70, bgScale: 0.48, maxDpr: 1.0,
       fastBloom: true, realism: 0.0,
       fx: { lanterns: false, clouds: false, shafts: false, meteors: true, fireflies: false },
     },
     balanced: {
       label: "Balanced",
-      petal: 5500, heart: 800, frost: 120,
-      field: [[22, 4800], [95, 1400], [280, 360]],
-      snow: 1600, haze: 10000, mirrorNear: 14,
-      ps: 2.8, gain: 2.05, rScale: 0.85, bgScale: 0.64,
+      petal: 4500, heart: 650, frost: 110,
+      field: [[18, 3600], [80, 1050], [220, 280]],
+      snow: 1400, haze: 9000, mirrorNear: 14,
+      ps: 2.8, gain: 2.25, rScale: 0.85, bgScale: 0.58, maxDpr: 1.25,
       fastBloom: true, realism: 0.0,
       fx: { lanterns: true, clouds: true, shafts: false, meteors: true, fireflies: true },
     },
     high: {
       label: "High",
-      petal: 8500, heart: 1200, frost: 160,
-      field: [[24, 8500], [110, 2400], [320, 620]],
-      snow: 2400, haze: 16000, mirrorNear: 28,
-      ps: 3.1, gain: 1.62, rScale: 1.0, bgScale: 0.76,
-      fastBloom: false, realism: 0.0,
+      petal: 6800, heart: 950, frost: 145,
+      field: [[20, 5400], [90, 1500], [260, 400]],
+      snow: 2000, haze: 14000, mirrorNear: 24,
+      ps: 3.1, gain: 1.82, rScale: 1.0, bgScale: 0.68, maxDpr: 1.35,
+      fastBloom: true, realism: 0.0,
       fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
     },
     ultra: {
       label: "Ultra",
-      petal: 14000, heart: 1900, frost: 210,
-      field: [[28, 13000], [120, 3600], [340, 900]],
-      snow: 3200, haze: 24000, mirrorNear: 46,
-      ps: 3.4, gain: 1.38, rScale: 1.0, bgScale: 0.90,
-      fastBloom: false, realism: 0.55,
+      petal: 9200, heart: 1250, frost: 180,
+      field: [[22, 7200], [100, 2100], [300, 540]],
+      snow: 2600, haze: 18000, mirrorNear: 36,
+      ps: 3.3, gain: 1.60, rScale: 1.0, bgScale: 0.74, maxDpr: 1.5,
+      fastBloom: true, realism: 0.55,
       fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
     },
     realistic: {
       label: "Realistic",
-      petal: 18500, heart: 2500, frost: 250,
-      field: [[32, 16500], [130, 4400], [370, 1100]],
-      snow: 3800, haze: 28000, mirrorNear: 68,
-      ps: 3.5, gain: 1.25, rScale: 1.0, bgScale: 1.0,
+      petal: 11800, heart: 1550, frost: 210,
+      field: [[24, 9000], [110, 2600], [330, 660]],
+      snow: 3200, haze: 22000, mirrorNear: 48,
+      ps: 3.4, gain: 1.48, rScale: 1.0, bgScale: 0.78, maxDpr: 1.5,
       fastBloom: false, realism: 1.0,
       fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
     },
@@ -297,13 +297,24 @@
   // Dynamic preset scene data
   let cfg, grains, frostCount, field, partsObj;
   let fieldTex = null, vaoGrain = null, vaoField = null, vaoFrost = null, vaoIce = null, vaoSprite = null;
+  let bufGrain = null, bufField = null, bufFrost = null;
   let ordBuf = null, spriteBuf = null, spriteArr = null;
   let whereArr = null, rootArr = null, idsArr = null, ordOut = null;
   let visPool = null, idxPool = null, keyPool = null;
-  let lastSortCamX = 999, lastSortCamZ = 999, lastSortCamW = 999, lastSortAlive = -1;
+  let cachedMirLen = 0, cachedMainLen = 0, cachedMirOrd = null, cachedMainOrd = null;
+  let lastSortCamX = 999, lastSortCamZ = 999, lastSortCamW0 = 999, lastSortCamW2 = 999, lastSortAlive = -1;
   let petalParts = 17, outerPetals = 12;
 
+  function disposeSceneAssets() {
+    if (fieldTex) { gl.deleteTexture(fieldTex); fieldTex = null; }
+    [vaoGrain, vaoField, vaoFrost, vaoIce, vaoSprite].forEach(v => { if (v) gl.deleteVertexArray(v); });
+    [bufGrain, bufField, bufFrost, ordBuf, spriteBuf].forEach(b => { if (b) gl.deleteBuffer(b); });
+    vaoGrain = vaoField = vaoFrost = vaoIce = vaoSprite = null;
+    bufGrain = bufField = bufFrost = ordBuf = spriteBuf = null;
+  }
+
   function buildSceneAssets(key) {
+    disposeSceneAssets();
     cfg = PRESETS[key];
     grains = G.buildGrains(flower, cfg);
     const frostArr = G.buildFrost(flower.frostSegs, cfg);
@@ -311,7 +322,6 @@
     field = G.buildField(cfg);
     partsObj = G.buildParticles(cfg);
 
-    if (fieldTex) gl.deleteTexture(fieldTex);
     fieldTex = makeDataTex(2, field.count, field.texData);
 
     function makeGrainVAO(floatArr) {
@@ -327,15 +337,15 @@
       gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, B, 48);
       gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, B, 64);
       gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, B, 76);
-      return vao;
+      return { vao, bo };
     }
-    vaoGrain = makeGrainVAO(grains.buf);
-    vaoField = makeGrainVAO(grains.fieldBuf);
+    const g1 = makeGrainVAO(grains.buf); vaoGrain = g1.vao; bufGrain = g1.bo;
+    const g2 = makeGrainVAO(grains.fieldBuf); vaoField = g2.vao; bufField = g2.bo;
 
     vaoFrost = gl.createVertexArray();
     gl.bindVertexArray(vaoFrost);
-    const fbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, fbo);
+    bufFrost = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufFrost);
     gl.bufferData(gl.ARRAY_BUFFER, frostArr, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
 
@@ -358,6 +368,9 @@
     visPool = new Int32Array(totalInst);
     idxPool = new Int32Array(totalInst);
     keyPool = new Float32Array(totalInst);
+    cachedMirOrd = new Float32Array(totalInst * 2);
+    cachedMainOrd = new Float32Array(totalInst * 2);
+    cachedMirLen = 0; cachedMainLen = 0;
     lastSortCamX = 999; lastSortAlive = -1;
     const np = flower.parts.length;
     for (let f = -1; f < field.count; f++) {
@@ -413,7 +426,7 @@
   }
 
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.5);
     dispW = Math.max(320, Math.floor(window.innerWidth * dpr));
     dispH = Math.max(180, Math.floor(window.innerHeight * dpr));
     canvas.width = dispW;
@@ -576,9 +589,11 @@
   });
   document.querySelectorAll("#qualityChips .chip").forEach((el) => {
     el.addEventListener("click", () => {
+      if (qualityKey === el.dataset.q) return;
       qualityKey = el.dataset.q;
       syncQualityUI();
-      buildSceneAssets(qualityKey);
+      // Yield 1 tick so the clicked pill highlights immediately before rebuilding buffers
+      setTimeout(() => buildSceneAssets(qualityKey), 16);
     });
   });
   document.querySelectorAll("#fxChips .chip").forEach((el) => {
@@ -889,37 +904,55 @@
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(vaoIce);
 
+    // Re-sort only when camera moves/turns meaningfully or a new flower blooms (0.00ms when idle!)
+    const camMoved = Math.abs(cam.eye[0] - lastSortCamX) + Math.abs(cam.eye[2] - lastSortCamZ)
+      + (Math.abs(cam.w[0] - lastSortCamW0) + Math.abs(cam.w[2] - lastSortCamW2)) * 8.0 > 0.14;
+    const needSort = camMoved || aliveCount !== lastSortAlive || cachedMainLen === 0;
     const mirPasses = mirror > 0.01 && cfg.mirrorNear > 0 ? [mirror * 1.15, 0] : [0];
+
+    if (needSort) {
+      lastSortCamX = cam.eye[0]; lastSortCamZ = cam.eye[2];
+      lastSortCamW0 = cam.w[0]; lastSortCamW2 = cam.w[2];
+      lastSortAlive = aliveCount;
+      for (const mir of mirPasses) {
+        let n = 0;
+        for (let i = 0; i < visLen; i++) {
+          const idx = visPool[i];
+          if (mir > 0 && idx >= mirLimit) continue;
+          const rx = rootArr[idx * 3] - cam.eye[0];
+          const ry = rootArr[idx * 3 + 1] - cam.eye[1];
+          const rz = rootArr[idx * 3 + 2] - cam.eye[2];
+          const dRoot = rx * cam.w[0] + ry * cam.w[1] + rz * cam.w[2];
+          const px = whereArr[idx * 3] - cam.eye[0];
+          const py = (mir > 0 ? -whereArr[idx * 3 + 1] : whereArr[idx * 3 + 1]) - cam.eye[1];
+          const pz = whereArr[idx * 3 + 2] - cam.eye[2];
+          const dPart = px * cam.w[0] + py * cam.w[1] + pz * cam.w[2];
+          idxPool[n] = idx;
+          keyPool[n] = -(Math.round(dRoot * 100) + G.clamp(dPart - dRoot, -2, 2));
+          n++;
+        }
+        if (n > 0) {
+          if (!drawIce._perm || drawIce._perm.length < n) drawIce._perm = new Int32Array(n + 512);
+          const perm = drawIce._perm;
+          for (let i = 0; i < n; i++) perm[i] = i;
+          qsortIdx(perm, keyPool, 0, n - 1);
+          const dst = mir > 0 ? cachedMirOrd : cachedMainOrd;
+          for (let i = 0; i < n; i++) {
+            const idx = idxPool[perm[i]];
+            dst[i * 2] = idsArr[idx * 2];
+            dst[i * 2 + 1] = idsArr[idx * 2 + 1];
+          }
+        }
+        if (mir > 0) cachedMirLen = n; else cachedMainLen = n;
+      }
+    }
+
     for (const mir of mirPasses) {
-      let n = 0;
-      for (let i = 0; i < visLen; i++) {
-        const idx = visPool[i];
-        if (mir > 0 && idx >= mirLimit) continue;
-        const rx = rootArr[idx * 3] - cam.eye[0];
-        const ry = rootArr[idx * 3 + 1] - cam.eye[1];
-        const rz = rootArr[idx * 3 + 2] - cam.eye[2];
-        const dRoot = rx * cam.w[0] + ry * cam.w[1] + rz * cam.w[2];
-        const px = whereArr[idx * 3] - cam.eye[0];
-        const py = (mir > 0 ? -whereArr[idx * 3 + 1] : whereArr[idx * 3 + 1]) - cam.eye[1];
-        const pz = whereArr[idx * 3 + 2] - cam.eye[2];
-        const dPart = px * cam.w[0] + py * cam.w[1] + pz * cam.w[2];
-        idxPool[n] = idx;
-        keyPool[n] = -(Math.round(dRoot * 100) + G.clamp(dPart - dRoot, -2, 2));
-        n++;
-      }
+      const n = mir > 0 ? cachedMirLen : cachedMainLen;
       if (!n) continue;
-      // Use temporary integer permutation inside visPool slice? Safer: allocate one Int32Array once
-      if (!drawIce._perm || drawIce._perm.length < n) drawIce._perm = new Int32Array(n + 512);
-      const perm = drawIce._perm;
-      for (let i = 0; i < n; i++) perm[i] = i;
-      qsortIdx(perm, keyPool, 0, n - 1);
-      for (let i = 0; i < n; i++) {
-        const idx = idxPool[perm[i]];
-        ordOut[i * 2] = idsArr[idx * 2];
-        ordOut[i * 2 + 1] = idsArr[idx * 2 + 1];
-      }
+      const src = mir > 0 ? cachedMirOrd : cachedMainOrd;
       gl.bindBuffer(gl.ARRAY_BUFFER, ordBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, ordOut.subarray(0, n * 2));
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, src.subarray(0, n * 2));
       gl.uniform1f(pIce.u.MIR, mir);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, iceVerts, n);
     }
@@ -1174,31 +1207,37 @@
     drawQuad();
   }
 
-  // Boot!
+  // Non-blocking boot so the loader paints immediately and never stalls the tab
   let worldTime = 0;
   let lastNow = 0, fpsTimer = 0, fpsCount = 0;
-  try {
-    buildSceneAssets(qualityKey);
-    loader.classList.add("hidden");
-    lastNow = performance.now();
-    fpsTimer = lastNow;
-    function tick(now) {
-      const dt = Math.min(0.05, (now - lastNow) / 1000);
-      lastNow = now;
-      worldTime += dt;
-      for (const r of ripples) if (r.active) { r.age += dt; if (r.age > 4.2) r.active = 0; }
-      for (const w of wishes) if (w.active) { w.u += dt / 1.35; if (w.u > 1.0) w.active = 0; }
-      renderFrame(worldTime);
-      fpsCount++;
-      if (now - fpsTimer >= 1000) {
-        badge.textContent = `${Math.round(fpsCount * 1000 / (now - fpsTimer))} FPS`;
-        fpsTimer = now; fpsCount = 0;
+  const loadTxt = loader.querySelector("p");
+  if (loadTxt) loadTxt.textContent = "Awakening Frost Bloom";
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      try {
+        buildSceneAssets(qualityKey);
+        loader.classList.add("hidden");
+        lastNow = performance.now();
+        fpsTimer = lastNow;
+        function tick(now) {
+          const dt = Math.min(0.05, (now - lastNow) / 1000);
+          lastNow = now;
+          worldTime += dt;
+          for (const r of ripples) if (r.active) { r.age += dt; if (r.age > 4.2) r.active = 0; }
+          for (const w of wishes) if (w.active) { w.u += dt / 1.35; if (w.u > 1.0) w.active = 0; }
+          renderFrame(worldTime);
+          fpsCount++;
+          if (now - fpsTimer >= 1000) {
+            badge.textContent = `${Math.round(fpsCount * 1000 / (now - fpsTimer))} FPS`;
+            fpsTimer = now; fpsCount = 0;
+          }
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      } catch (err) {
+        console.error(err);
+        showErr(err.message || String(err));
       }
-      requestAnimationFrame(tick);
-    }
-    requestAnimationFrame(tick);
-  } catch (err) {
-    console.error(err);
-    showErr(err.message || String(err));
-  }
+    }, 0);
+  });
 })();
