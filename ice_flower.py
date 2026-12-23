@@ -2392,7 +2392,7 @@ def main():
     elif not args.windowed:
         flags |= pygame.NOFRAME
     pygame.display.set_mode((rw, rh), flags, vsync=1 if args.vsync else 0)
-    pygame.display.set_caption("ice flower")
+    pygame.display.set_caption("FROST BLOOM")
     ctx = moderngl.create_context(require=430)
     gpu_name = ctx.info["GL_RENDERER"]
     quality = args.quality or ("nvidia60" if "NVIDIA" in gpu_name.upper() else "smooth60")
@@ -2418,7 +2418,7 @@ def main():
         now = time.perf_counter()
         if now - fps_t >= 1.0:
             fps = frames / (now - fps_t)
-            pygame.display.set_caption(f"ice flower — {fps:.0f} FPS ({rw}x{rh}, {quality})")
+            pygame.display.set_caption(f"FROST BLOOM — {fps:.0f} FPS ({rw}x{rh}, {quality})")
             print(f"fps: {fps:.1f}", flush=True)
             fps_t, frames = now, 0
 

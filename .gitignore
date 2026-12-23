@@ -1,4 +1,18 @@
+# Python
 __pycache__/
+*.py[cod]
+*.egg-info/
 .venv/
+venv/
+
+# Generated renders & logs
 snaps/
 *.mp4
+*.webm
+*.log
+
+# Editor & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
