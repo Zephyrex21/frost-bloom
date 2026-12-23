@@ -1,6 +1,9 @@
 {
-  "cleanUrls": true,
+  "framework": null,
+  "buildCommand": "",
+  "installCommand": "",
   "outputDirectory": "web",
+  "cleanUrls": true,
   "headers": [
     {
       "source": "/(.*)",
