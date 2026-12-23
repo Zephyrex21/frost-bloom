@@ -269,7 +269,8 @@ out vec3 col;
 flat out vec2 k;
 void main() {
     gl_Position = vec4(a.x / (RES.x * .5) - 1., 1. - a.y / (RES.y * .5), 0., 1.);
-    gl_PointSize = a.z < 9. ? max(a.z, 2.5) + 1. : a.z + 2.;
+    float absSz = abs(a.z);
+    gl_PointSize = a.z < 0. ? absSz * 2.2 : (absSz < 9. ? max(absSz, 2.5) + 1. : absSz + 2.);
     k = vec2(a.w, a.z);
     col = b.rgb * b.a;
 }
@@ -284,6 +285,17 @@ float ln(vec2 p, vec2 a, vec2 b) {
     return length(p - a - d * clamp(dot(p - a, d) / dot(d, d), 0., 1.));
 }
 void main() {
+    // Negative size signals a glowing floating sky lantern
+    if (k.y < 0.) {
+        vec2 p = gl_PointCoord - .5;
+        vec2 lp = vec2(p.x * 2.8, (p.y + .02) * 2.3);
+        float body = smoothstep(1.0, .62, length(lp * vec2(1., .92)));
+        float core = exp(-dot(p + vec2(0., .06), p + vec2(0., .06)) * 65.);
+        float halo = exp(-dot(p, p) * 14.) * .38;
+        vec3 c = mix(col, col * vec3(1.35, 1.15, .75), core);
+        o = vec4(c * (body * .68 + core * 1.15 + halo), 1.);
+        return;
+    }
     float sz = k.y < 9. ? max(k.y, 2.5) + 1. : k.y + 2.;
     vec2 p = (gl_PointCoord - .5) * sz;
     if (k.y < 9.) {
@@ -649,7 +661,11 @@ void main() {
   const WORLD_FS = HDR + NOISE + `
 in vec2 uv;
 uniform vec3 EYE, CW_, CU, CV, CC;
-uniform float ASP, TF, SHY, A, LP, RING, RA, LOW, T, WARM, GLOW, BA;
+uniform vec3 AU1, AU2, AU3, SKYTINT;
+uniform float ASP, TF, SHY, A, LP, RING, RA, LOW, T, WARM, GLOW, BA, WIND;
+uniform vec4 RIP[4];   // (worldX, worldZ, age, strength)
+uniform vec4 WISH[3];  // (azStart, yStart, uProgress, active)
+uniform vec2 WDIR[3];  // (dAz, dY)
 uniform vec2 RES;
 uniform sampler2D HGT_TEX, VOR_TEX;
 out vec4 o;
@@ -668,9 +684,8 @@ vec3 aurora(vec3 d) {
         float big = .28 + 1.15 * vn(vec2(a * 4. + q.x * .5, n * 9. + q.y * .5)), u = y - b, h = (.062 + .034 * n)
             * (.6 + .8 * vn(vec2(bend * 20., n + q.x * .5)));
         float e = smoothstep(-.012, .012, u) * exp(-max(u, 0.) / h);
-        vec3 c = mix(vec3(.08, 1.05, .74), mix(vec3(.12, .52, 1.05), vec3(.72, .22, 1.08),
-            smoothstep(.055, .155, u)), smoothstep(.014, .072, u));
-        c += vec3(.85, .16, .58) * exp(-pow((u - .003) / .011, 2.)) * .48;
+        vec3 c = mix(AU1, mix(AU2, AU3, smoothstep(.055, .155, u)), smoothstep(.014, .072, u));
+        c += mix(AU3, vec3(.95, .28, .62), .55) * exp(-pow((u - .003) / .011, 2.)) * .44;
         s += c * ray * big * e * (1. - .26 * n);
     }
     return s * pulse;
@@ -725,7 +740,51 @@ vec3 meteors(vec3 d) {
         float glow = exp(-dist * dist / .00018) * pow(1. - proj, 2.2) * .35;
         s += mix(vec3(1.4, 1.35, 1.25), vec3(.38, .82, 1.35), proj) * (core * 2.2 + glow) * env * LOW;
     }
+    // User-launched shooting-star wishes
+    for (int k = 0; k < 3; k++) {
+        if (WISH[k].w < .5) continue;
+        float u = WISH[k].z;
+        if (u < 0. || u > 1.) continue;
+        vec2 head = WISH[k].xy + WDIR[k] * u;
+        vec2 tail = head - WDIR[k] * .28 * min(u * 4.5, 1.);
+        vec2 p = vec2(az, d.y);
+        vec2 ab = tail - head;
+        float proj = clamp(dot(p - head, ab) / max(dot(ab, ab), 1e-6), 0., 1.);
+        float dist = length(p - (head + ab * proj));
+        float env = sin(3.14159 * u);
+        float core = exp(-dist * dist / (proj < .08 ? .000012 : .000006)) * pow(1. - proj, 1.8);
+        float glow = exp(-dist * dist / .00024) * pow(1. - proj, 2.1) * .48;
+        s += mix(vec3(1.5, 1.42, 1.25), mix(AU1, AU2, .5), proj) * (core * 2.6 + glow) * env;
+    }
     return s;
+}
+
+// Subtle drifting clouds backlit by the crescent moon & aurora
+vec3 clouds(vec3 d) {
+    if (d.y < .03 || d.y > .44 || LOW < .3) return vec3(0.);
+    float az = atan(d.x, -d.z);
+    float drift = T * (.012 + WIND * .018);
+    vec2 cp = vec2(az * 3.4 + drift, (d.y - .16) * 14.);
+    float c1 = vn(cp) * .62 + vn(cp * 2.2 - vec2(drift * 1.4, 1.3)) * .38;
+    float w = smoothstep(.52, .84, c1) * smoothstep(.03, .11, d.y) * smoothstep(.44, .22, d.y);
+    float md = max(dot(d, MOON_DIR), 0.);
+    vec3 rim = mix(AU1 * .18 + AU2 * .10, vec3(.46, .62, .92), pow(md, 6.) * .75) * LOW * A;
+    return rim * w * .30;
+}
+
+// Soft volumetric light shafts breathing upward from the flower heart
+vec3 flowerShafts(vec3 ro, vec3 d) {
+    // Closest approach of camera ray to vertical axis (0, y, 0)
+    float tx = -(ro.x * d.x + ro.z * d.z) / max(d.x * d.x + d.z * d.z, 1e-4);
+    if (tx <= 0.) return vec3(0.);
+    vec3 p = ro + d * tx;
+    if (p.y < .05 || p.y > 4.2) return vec3(0.);
+    float r = length(p.xz);
+    float cone = .30 + p.y * .48;
+    float fall = exp(-r * r / (cone * cone)) * exp(-p.y * .78) * smoothstep(.05, .38, p.y);
+    float rayMod = .68 + .32 * sin(atan(d.x, d.z) * 7. + T * .45 + p.y * 1.4);
+    float strength = (.16 + .28 * BA) * LOW * fall * rayMod;
+    return mix(vec3(.55, .82, 1.25), vec3(1.25, .82, .48), exp(-p.y * 1.4) * .55) * strength * .46;
 }
 
 const float CABIN = -.075;
@@ -734,9 +793,10 @@ vec2 vor(vec2 p) { return vec2(texture(VOR_TEX, p / 8.).r, 0.); }
 
 vec3 night(vec3 d, float st) {
     float az = atan(d.x, -d.z);
-    vec3 c = mix(vec3(.0026, .0075, .021), vec3(.0008, .0018, .0075), smoothstep(0., .45, d.y)) * LOW;
+    vec3 c = mix(vec3(.0026, .0075, .021), vec3(.0008, .0018, .0075), smoothstep(0., .45, d.y)) * SKYTINT * LOW;
     vec3 au = aurora(d);
     c += au * sqrt(au) * A * .26;
+    c += clouds(d);
     c += moon_sky(d, st);
     c += meteors(d);
     float mw = (d.y - .20) * .8 - az * .62 + .05 * sin(az * 9.);
@@ -844,7 +904,7 @@ vec3 land(vec3 ro, vec3 d, float st) {
 void main() {
     vec2 p = uv * 2. - 1.;
     vec3 d = normalize(CW_ + CU * p.x * ASP * TF + CV * (p.y - SHY) * TF);
-    if (d.y > -EYE.y / coast(atan(d.x, -d.z)) + .0045) { o = vec4(land(EYE, d, 1.), 1.); return; }
+    if (d.y > -EYE.y / coast(atan(d.x, -d.z)) + .0045) { o = vec4(land(EYE, d, 1.) + flowerShafts(EYE, d), 1.); return; }
     float t = (EYE.y + .02) / max(-d.y, 1e-4);
     vec2 g = (EYE + d * t).xz;
     float R = length(g), far = exp(-t * .05), nr = exp(-t * .13);
@@ -875,6 +935,19 @@ void main() {
     float hh = max(CC.y, 0.) + .22;
     vec2 cg = g - CC.xz;
     c += GLOW * (lit * cr * .8 + vec3(1., .45, .18) * cr * .022) * hh * hh / (dot(cg, cg) * 1.4 + hh * hh) / (.6 + hh);
+    // Localized click-to-ripple frost rings on the lake
+    for (int k = 0; k < 4; k++) {
+        if (RIP[k].w <= .005) continue;
+        float distR = length(g - RIP[k].xy);
+        float radR = RIP[k].z * 3.1;
+        float envR = exp(-RIP[k].z * .78) * RIP[k].w;
+        float ring1 = exp(-pow((distR - radR) / (.08 + radR * .07), 2.));
+        float ring2 = exp(-pow((distR - max(radR - .65, 0.)) / (.12 + radR * .09), 2.)) * .52;
+        float spark = exp(-distR * distR / .22) * exp(-RIP[k].z * 2.4) * 1.3;
+        vec3 rc = mix(AU1, vec3(.85, .96, 1.35), .45);
+        c += rc * (ring1 + ring2 + spark) * (.35 + .95 * cr) * envR * .78;
+    }
+    c += flowerShafts(EYE, d) * .45;
     float mp = pow(max(dot(normalize(vec3(r.x, abs(r.y), r.z)), MOON_DIR), 0.), 44.);
     c += vec3(.26, .44, .76) * mp * LOW * (.18 + .78 * cr) * exp(-t * .022) * .42;
     o = vec4(c, 1.);
@@ -915,9 +988,10 @@ void main() {
 }
 `;
 
-  const FINAL_FS = HDR + `
+  const FINAL_FS = HDR + NOISE + `
 in vec2 uv;
 uniform sampler2D S, B;
+uniform float uFrostV;
 out vec4 o;
 void main() {
     vec3 c = texture(S, uv).rgb * 1.25 + texture(B, uv).rgb * vec3(.85, .97, 1.12) * .24;
@@ -928,6 +1002,13 @@ void main() {
     c = mix(x, h, .45);
     c += vec3(.0010, .0022, .0085) * (1. - .8 * dot(v, v));
     c *= 1. - .55 * dot(v, v);
+    // Subtle crystalline frost vignette creeping in from the corners on pulse
+    if (uFrostV > .004) {
+        float ed = smoothstep(.30, .78, length(v * vec2(1.08, 1.22)));
+        float ice = vn(uv * vec2(26., 15.)) * .6 + vn(uv * vec2(62., 36.)) * .4;
+        float rim = smoothstep(.32, .86, ice + ed * .55) * ed;
+        c += vec3(.32, .68, 1.05) * rim * uFrostV * .34;
+    }
     c = pow(clamp(c, 0., 1.), vec3(1. / 2.2));
     o = vec4(c + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) * 1.6 / 255., 1.);
 }

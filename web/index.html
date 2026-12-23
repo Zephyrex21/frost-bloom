@@ -68,31 +68,74 @@
 
     #hud {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
-      display: flex; align-items: center; gap: 6px;
+      display: flex; align-items: center; gap: 4px;
       padding: 6px 8px; border-radius: 999px;
       background: var(--glass); border: 1px solid var(--border);
       backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
-      z-index: 10;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.38);
+      z-index: 12;
       transition: opacity 0.4s ease;
     }
     #hud.hidden { opacity: 0; pointer-events: none; }
     .btn {
       appearance: none; border: 0; background: transparent;
       color: var(--text); font: inherit; font-size: 12px; font-weight: 500;
-      padding: 7px 12px; border-radius: 999px; cursor: pointer;
+      padding: 7px 11px; border-radius: 999px; cursor: pointer;
       transition: background 0.2s ease, color 0.2s ease;
       white-space: nowrap;
     }
     .btn:hover { background: rgba(135, 205, 255, 0.16); color: #fff; }
     .btn.primary { background: rgba(122, 215, 255, 0.18); color: #bfeaff; }
     .btn.primary:hover { background: rgba(122, 215, 255, 0.30); }
+    .btn.active { background: rgba(122, 215, 255, 0.28); color: #fff; }
     .sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; }
     #badge {
       font-size: 11px; color: var(--muted); padding: 0 8px 0 4px;
       font-variant-numeric: tabular-nums;
       letter-spacing: 0.03em;
+      white-space: nowrap;
     }
+
+    #drawer {
+      position: fixed; bottom: 72px; left: 50%;
+      transform: translate(-50%, 10px);
+      width: min(460px, calc(100vw - 28px));
+      padding: 14px 16px; border-radius: 18px;
+      background: rgba(8, 15, 32, 0.62);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.45);
+      display: flex; flex-direction: column; gap: 12px;
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.28s ease, transform 0.28s ease;
+      z-index: 11;
+    }
+    #drawer.open { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+    .d-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .d-lbl { font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); min-width: 66px; }
+    .chips { display: flex; gap: 5px; flex-wrap: wrap; flex: 1; justify-content: flex-end; }
+    .chip {
+      appearance: none; border: 1px solid rgba(160, 210, 255, 0.14);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--muted); font: inherit; font-size: 11px;
+      padding: 5px 10px; border-radius: 999px; cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .chip:hover { color: #fff; background: rgba(135, 205, 255, 0.14); }
+    .chip.active { color: #eaf6ff; background: rgba(122, 215, 255, 0.24); border-color: rgba(145, 220, 255, 0.45); }
+    .slider-wrap { display: flex; align-items: center; gap: 10px; flex: 1; justify-content: flex-end; }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none;
+      width: 170px; height: 4px; border-radius: 99px;
+      background: rgba(160, 210, 255, 0.22); outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none;
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #cfeaff; cursor: pointer;
+      box-shadow: 0 0 10px rgba(120, 205, 255, 0.65);
+    }
+    #windVal { font-size: 11px; color: var(--muted); width: 32px; text-align: right; font-variant-numeric: tabular-nums; }
 
     #title {
       position: fixed; top: 30px; left: 36px;
@@ -152,14 +195,51 @@
       and winter remembers how to bloom.
     </div>
   </div>
-  <div id="hint">Drag to orbit &middot; Scroll to zoom &middot; Double-click or Space to pulse</div>
+  <div id="hint">Drag to orbit &middot; Scroll to zoom &middot; Click ice for ripples &middot; Click sky for wishes</div>
+
+  <div id="drawer">
+    <div class="d-row">
+      <span class="d-lbl">Mood</span>
+      <div class="chips" id="moodChips">
+        <button class="chip active" data-mood="emerald">Emerald</button>
+        <button class="chip" data-mood="solstice">Solstice</button>
+        <button class="chip" data-mood="crimson">Crimson</button>
+        <button class="chip" data-mood="golden">Golden</button>
+      </div>
+    </div>
+    <div class="d-row">
+      <span class="d-lbl">Camera</span>
+      <div class="chips" id="camChips">
+        <button class="chip active" data-cam="horizon">Horizon</button>
+        <button class="chip" data-cam="macro">Macro</button>
+        <button class="chip" data-cam="cabin">Cabin</button>
+        <button class="chip" data-cam="mandala">Mandala</button>
+        <button class="chip" data-cam="free">Free</button>
+      </div>
+    </div>
+    <div class="d-row">
+      <span class="d-lbl">Snow</span>
+      <div class="slider-wrap">
+        <input id="windSlider" type="range" min="0.2" max="2.2" step="0.05" value="1.0">
+        <span id="windVal">1.0&times;</span>
+      </div>
+    </div>
+    <div class="d-row">
+      <span class="d-lbl">Quality</span>
+      <div class="chips">
+        <button class="chip active" id="btnQuality">High</button>
+        <button class="chip" id="btnReplay">Replay Intro</button>
+      </div>
+    </div>
+  </div>
 
   <div id="hud">
     <button class="btn primary" id="btnPulse" title="Send heartbeat pulse (Space)">Pulse</button>
-    <button class="btn" id="btnReplay" title="Replay intro from start">Replay</button>
+    <button class="btn" id="btnMoodDrawer" title="Mood, camera & snow settings">Controls</button>
     <div class="sep"></div>
-    <button class="btn" id="btnQuality" title="Toggle quality preset">High</button>
-    <button class="btn" id="btnFs" title="Toggle fullscreen">Fullscreen</button>
+    <button class="btn" id="btnAudio" title="Toggle ambient audio synth">Audio</button>
+    <button class="btn" id="btnSnap" title="Save clean PNG wallpaper">Capture</button>
+    <button class="btn" id="btnFs" title="Toggle fullscreen">Full</button>
     <div class="sep"></div>
     <span id="badge">-- FPS</span>
   </div>
@@ -169,6 +249,7 @@
   <script src="crystal_data.js"></script>
   <script src="geometry.js"></script>
   <script src="shaders.js"></script>
+  <script src="audio.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -29,11 +29,66 @@
   const hud = document.getElementById("hud");
   const titleEl = document.getElementById("title");
   const badge = document.getElementById("badge");
+  const drawer = document.getElementById("drawer");
   const btnPulse = document.getElementById("btnPulse");
+  const btnMoodDrawer = document.getElementById("btnMoodDrawer");
+  const btnAudio = document.getElementById("btnAudio");
+  const btnSnap = document.getElementById("btnSnap");
   const btnReplay = document.getElementById("btnReplay");
   const btnQuality = document.getElementById("btnQuality");
   const btnFs = document.getElementById("btnFs");
+  const windSlider = document.getElementById("windSlider");
+  const windVal = document.getElementById("windVal");
   const errEl = document.getElementById("err");
+  const audio = window.FrostAudio;
+
+  // 4 smooth mood palettes
+  const MOODS = {
+    emerald:  { au1: [0.08, 1.05, 0.74], au2: [0.12, 0.52, 1.05], au3: [0.72, 0.22, 1.08], sky: [1.0, 1.0, 1.0] },
+    solstice: { au1: [0.58, 0.34, 1.15], au2: [0.32, 0.54, 1.25], au3: [1.08, 0.28, 0.85], sky: [1.1, 0.85, 1.35] },
+    crimson:  { au1: [1.08, 0.30, 0.48], au2: [0.72, 0.24, 0.92], au3: [1.22, 0.62, 0.28], sky: [1.35, 0.78, 0.92] },
+    golden:   { au1: [1.18, 0.78, 0.26], au2: [0.36, 0.82, 0.95], au3: [1.15, 0.46, 0.32], sky: [1.18, 1.02, 0.82] },
+  };
+  let curAu1 = MOODS.emerald.au1.slice(), curAu2 = MOODS.emerald.au2.slice();
+  let curAu3 = MOODS.emerald.au3.slice(), curSky = MOODS.emerald.sky.slice();
+  let targetMood = MOODS.emerald;
+
+  // 5 smooth cinematic camera presets
+  const CAM_PRESETS = {
+    horizon: { yaw: -0.10, el: 0.16, dist: 7.1, up: 0.88 },
+    macro:   { yaw: 0.32, el: 0.44, dist: 2.35, up: 0.26 },
+    cabin:   { yaw: 0.08, el: 0.11, dist: 6.4, up: 0.92 },
+    mandala: { yaw: 0.0, el: 1.28, dist: 4.5, up: 0.12 },
+    free:    null,
+  };
+  let windFactor = 1.0;
+
+  // Interactive ice ripples (max 4) & sky shooting-star wishes (max 3)
+  const ripples = [
+    { x: 0, z: 0, age: 99, active: 0 },
+    { x: 0, z: 0, age: 99, active: 0 },
+    { x: 0, z: 0, age: 99, active: 0 },
+    { x: 0, z: 0, age: 99, active: 0 },
+  ];
+  let ripIdx = 0;
+  const wishes = [
+    { az: 0, y: 0, u: 2, active: 0, dax: 0.3, day: -0.14 },
+    { az: 0, y: 0, u: 2, active: 0, dax: -0.3, day: -0.14 },
+    { az: 0, y: 0, u: 2, active: 0, dax: 0.28, day: -0.12 },
+  ];
+  let wishIdx = 0;
+  let frostV = 0;
+  let lastCam = null;
+
+  // Gentle floating sky lanterns rising from the cabin shore
+  const LANTERNS = Array.from({ length: 20 }, (_, i) => ({
+    x: -5.5 + (i * 1.97 % 14.5) - 1.5,
+    y0: 0.5 + (i * 3.13 % 7.5),
+    z: -38 + (i * 2.71 % 18),
+    spd: 0.22 + (i % 5) * 0.055,
+    ph: i * 1.37,
+    sz: 5.5 + (i % 4) * 1.35,
+  }));
 
   function showErr(msg) {
     loader.classList.add("hidden");
@@ -311,32 +366,78 @@
   let yaw = -0.10, el = 0.16, dist = 7.1, targetUp = 0.88;
   let tYaw = yaw, tEl = el, tDist = dist, tUp = targetUp;
   let mouseNX = 0, mouseNY = 0;
-  let dragging = false, lastX = 0, lastY = 0, pinchDist = 0;
+  let dragging = false, movedDist = 0, lastX = 0, lastY = 0, pinchDist = 0;
+  let mouseVX = 0, mouseVY = 0;
   let extraPulses = []; // user-triggered heartbeat pulse start times
 
   function triggerPulse() {
     extraPulses.push(worldTime);
     if (extraPulses.length > 4) extraPulses.shift();
+    frostV = Math.min(1.0, frostV + 0.88);
+    if (audio) audio.pulse();
+  }
+
+  function spawnAtClick(clientX, clientY) {
+    if (!lastCam) return;
+    const ndcX = (clientX / window.innerWidth) * 2 - 1;
+    const ndcY = 1 - (clientY / window.innerHeight) * 2;
+    const asp = rw / rh;
+    const dx = lastCam.w[0] + lastCam.u[0] * ndcX * asp * G.TAN + lastCam.v[0] * (ndcY - G.SHIFT) * G.TAN;
+    const dy = lastCam.w[1] + lastCam.u[1] * ndcX * asp * G.TAN + lastCam.v[1] * (ndcY - G.SHIFT) * G.TAN;
+    const dz = lastCam.w[2] + lastCam.u[2] * ndcX * asp * G.TAN + lastCam.v[2] * (ndcY - G.SHIFT) * G.TAN;
+    const l = Math.hypot(dx, dy, dz) + 1e-9;
+    const rx = dx / l, ry = dy / l, rz = dz / l;
+
+    if (ry < -0.015) {
+      // Clicked on the frozen lake ice -> spawn localized frost ripple!
+      const tHit = (lastCam.eye[1] + 0.02) / -ry;
+      if (tHit > 0.3 && tHit < 45) {
+        const r = ripples[ripIdx++ % ripples.length];
+        r.x = lastCam.eye[0] + rx * tHit;
+        r.z = lastCam.eye[2] + rz * tHit;
+        r.age = 0;
+        r.active = 1;
+        frostV = Math.min(0.6, frostV + 0.25);
+        if (audio) audio.ripple();
+      }
+    } else if (ry > 0.03) {
+      // Clicked in the night sky -> launch a shooting-star wish!
+      const w = wishes[wishIdx++ % wishes.length];
+      w.az = Math.atan2(rx, -rz);
+      w.y = ry;
+      w.u = 0;
+      w.active = 1;
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      w.dax = dir * (0.34 + Math.random() * 0.16);
+      w.day = -(0.12 + Math.random() * 0.08);
+      if (audio) audio.wish();
+    }
   }
 
   canvas.addEventListener("pointerdown", (e) => {
     if (!interactive) return;
-    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    dragging = true; movedDist = 0; lastX = e.clientX; lastY = e.clientY;
     canvas.classList.add("dragging");
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", (e) => {
-    mouseNX = (e.clientX / window.innerWidth) * 2 - 1;
-    mouseNY = (e.clientY / window.innerHeight) * 2 - 1;
+    const nx = (e.clientX / window.innerWidth) * 2 - 1;
+    const ny = (e.clientY / window.innerHeight) * 2 - 1;
+    mouseVX = (nx - mouseNX) * 14 + mouseVX * 0.7;
+    mouseVY = (ny - mouseNY) * 14 + mouseVY * 0.7;
+    mouseNX = nx; mouseNY = ny;
     if (!dragging || !interactive) return;
     const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    movedDist += Math.hypot(dx, dy);
     lastX = e.clientX; lastY = e.clientY;
     tYaw -= dx * 0.0055;
     tEl = G.clamp(tEl + dy * 0.0045, 0.045, 1.38);
-    // lower target slightly when looking down from high above the flower
     tUp = 0.22 + 0.68 * G.clamp(1 - (tEl - 0.14) / 0.85, 0, 1);
   });
   function stopDrag(e) {
+    if (dragging && movedDist < 6 && interactive) {
+      spawnAtClick(e.clientX, e.clientY);
+    }
     dragging = false; canvas.classList.remove("dragging");
     try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
   }
@@ -362,7 +463,9 @@
 
   window.addEventListener("keydown", (e) => {
     if (e.code === "Space") { e.preventDefault(); triggerPulse(); }
-    if (e.key === "h" || e.key === "H") { hud.classList.toggle("hidden"); titleEl.classList.toggle("hidden"); }
+    if (e.key === "h" || e.key === "H") {
+      hud.classList.toggle("hidden"); titleEl.classList.toggle("hidden"); drawer.classList.remove("open");
+    }
     if (e.key === "r" || e.key === "R") replayIntro();
   });
 
@@ -374,6 +477,23 @@
     hint.classList.remove("show");
   }
   btnPulse.addEventListener("click", triggerPulse);
+  btnMoodDrawer.addEventListener("click", () => {
+    const open = drawer.classList.toggle("open");
+    btnMoodDrawer.classList.toggle("active", open);
+  });
+  btnAudio.addEventListener("click", () => {
+    const on = audio ? audio.toggle() : false;
+    btnAudio.classList.toggle("active", on);
+    btnAudio.textContent = on ? "Sound On" : "Audio";
+  });
+  btnSnap.addEventListener("click", () => {
+    // Render crisp clean frame & save PNG wallpaper
+    renderFrame(worldTime);
+    const a = document.createElement("a");
+    a.download = `frost-bloom-${Date.now()}.png`;
+    a.href = canvas.toDataURL("image/png");
+    a.click();
+  });
   btnReplay.addEventListener("click", replayIntro);
   btnQuality.addEventListener("click", () => {
     qualityKey = qualityKey === "high" ? "smooth" : "high";
@@ -383,6 +503,29 @@
   btnFs.addEventListener("click", () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
     else document.exitFullscreen().catch(() => {});
+  });
+  document.querySelectorAll("#moodChips .chip").forEach((el) => {
+    el.addEventListener("click", () => {
+      document.querySelectorAll("#moodChips .chip").forEach(c => c.classList.remove("active"));
+      el.classList.add("active");
+      targetMood = MOODS[el.dataset.mood] || MOODS.emerald;
+    });
+  });
+  document.querySelectorAll("#camChips .chip").forEach((el) => {
+    el.addEventListener("click", () => {
+      document.querySelectorAll("#camChips .chip").forEach(c => c.classList.remove("active"));
+      el.classList.add("active");
+      const p = CAM_PRESETS[el.dataset.cam];
+      if (p) {
+        interactive = true;
+        tYaw = p.yaw; tEl = p.el; tDist = p.dist; tUp = p.up;
+      }
+    });
+  });
+  windSlider.addEventListener("input", () => {
+    windFactor = parseFloat(windSlider.value);
+    windVal.textContent = windFactor.toFixed(1) + "×";
+    if (audio) audio.setWind(windFactor);
   });
 
   // Camera math (smoothly blends intro cinematography -> interactive mouse orbit)
@@ -517,18 +660,30 @@
         if (z > 0.3) push(x, y, (partsObj.spBig[i] ? 20 : 9) * 5 / z, partsObj.spRot[i] + 4 * q, 0.5, 0.85, 1.1, 1.1 * (1 - q / 1.1));
       }
     }
-    // Snowfall (continuous forever!)
+    // Snowfall (wind-reactive + gentle cursor swirl!)
     const a = G.TAU * t / 29.0;
-    for (let i = 0; i < partsObj.snowCount; i++) {
-      const py = ((partsObj.snowPos[i * 3 + 1] - G.SNOW_TOP * t / 29.0) % G.SNOW_TOP + G.SNOW_TOP) % G.SNOW_TOP;
-      const px = partsObj.snowPos[i * 3] + partsObj.snowSway[i * 2] * Math.sin(partsObj.snowTurns[i * 2] * a + partsObj.snowPhase[i * 3]);
+    const activeSnow = Math.min(partsObj.snowCount, Math.round(partsObj.snowCount * G.clamp(0.35 + windFactor * 0.45, 0.28, 1.0)));
+    const mxPx = (mouseNX * 0.5 + 0.5) * rw;
+    const myPx = (mouseNY * 0.5 + 0.5) * rh;
+    for (let i = 0; i < activeSnow; i++) {
+      const fallSpd = (0.55 + windFactor * 0.55);
+      const py = ((partsObj.snowPos[i * 3 + 1] - G.SNOW_TOP * t * fallSpd / 29.0) % G.SNOW_TOP + G.SNOW_TOP) % G.SNOW_TOP;
+      const windDrift = ((t * (windFactor - 0.65) * 0.95) % 24 + 24) % 24 - 12;
+      const px = ((partsObj.snowPos[i * 3] + windDrift + partsObj.snowSway[i * 2] * (0.6 + windFactor * 0.7) * Math.sin(partsObj.snowTurns[i * 2] * a + partsObj.snowPhase[i * 3]) + 12) % 24 + 24) % 24 - 12;
       const pz = partsObj.snowPos[i * 3 + 2] + partsObj.snowSway[i * 2 + 1] * Math.sin(partsObj.snowTurns[i * 2 + 1] * a + partsObj.snowPhase[i * 3 + 1]);
       const dx = px - cam.eye[0], dy = py - cam.eye[1], dz = pz - cam.eye[2];
       const z = dx * cam.w[0] + dy * cam.w[1] + dz * cam.w[2];
       if (z < 0.7) continue;
       const asp = rw / rh;
-      const x = ((dx * cam.u[0] + dy * cam.u[1] + dz * cam.u[2]) / z / (G.TAN * asp) + 1) * rw * 0.5;
-      const y = (1 - (dx * cam.v[0] + dy * cam.v[1] + dz * cam.v[2]) / z / G.TAN - G.SHIFT) * rh * 0.5;
+      let x = ((dx * cam.u[0] + dy * cam.u[1] + dz * cam.u[2]) / z / (G.TAN * asp) + 1) * rw * 0.5;
+      let y = (1 - (dx * cam.v[0] + dy * cam.v[1] + dz * cam.v[2]) / z / G.TAN - G.SHIFT) * rh * 0.5;
+      // Gentle living snow-globe curl near cursor
+      const cdx = x - mxPx, cdy = y - myPx, cd2 = cdx * cdx + cdy * cdy;
+      if (cd2 < 32000) {
+        const pull = Math.exp(-cd2 / 14000);
+        x += (-cdy * 0.14 + mouseVX * 14) * pull;
+        y += (cdx * 0.14 + mouseVY * 14) * pull;
+      }
       if (x < -40 || x > rw + 40 || y < -40 || y > rh + 40) continue;
       const size = partsObj.snowSize[i] * 5 / z;
       let al = 0.50 * G.clamp((z - 0.7) / 0.9, 0, 1) * Math.pow(G.clamp(size / 5, 0.1, 1), 1.3);
@@ -536,7 +691,7 @@
       if (size > 16) al *= G.clamp(1.5 - size / 60, 0.35, 1);
       push(x, y, Math.min(size, 30), partsObj.snowPhase[i * 3 + 2] + partsObj.snowSpin[i] * a, 0.45, 0.75, 1.0, al);
     }
-    // 140 rising golden & icy-cyan fireflies (stay alive forever!)
+    // 140 rising golden & icy-cyan fireflies (gently attracted to cursor!)
     const ffEnv = G.ease(4.5, 7.2, t);
     if (ffEnv > 0.01) {
       for (let i = 0; i < partsObj.ffCount; i++) {
@@ -546,11 +701,36 @@
         const dx = px - cam.eye[0], dy = py - cam.eye[1], dz = pz - cam.eye[2];
         const z = dx * cam.w[0] + dy * cam.w[1] + dz * cam.w[2];
         if (z < 0.9) continue;
-        const [x, y] = project([px, py, pz], cam);
+        let [x, y] = project([px, py, pz], cam);
+        const cdx = mxPx - x, cdy = myPx - y, cd2 = cdx * cdx + cdy * cdy;
+        if (cd2 < 85000) {
+          const pull = Math.exp(-cd2 / 34000) * 0.18;
+          x += cdx * pull; y += cdy * pull;
+        }
         if (x < -30 || x > rw + 30 || y < -30 || y > rh + 30) continue;
         const tw = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(t * 2.4 + partsObj.ffPh[i * 2] * 3), 2);
         const hf = G.clamp(py / 0.45, 0, 1) * G.clamp((3.8 - py) / 0.7, 0, 1);
         push(x, y, Math.min(partsObj.ffSz[i] * 5 / z, 8.8), 0, partsObj.ffCol[i * 3], partsObj.ffCol[i * 3 + 1], partsObj.ffCol[i * 3 + 2], ffEnv * tw * hf * 0.85);
+      }
+    }
+    // Gentle floating warm sky lanterns rising from the cabin shore + lake reflections
+    const lanEnv = G.ease(7.6, 11.2, t);
+    if (lanEnv > 0.01) {
+      for (const L of LANTERNS) {
+        const ly = 0.35 + ((L.y0 + t * L.spd) % 9.2);
+        const lx = L.x + Math.sin(t * 0.35 + L.ph) * 1.1;
+        const lz = L.z + Math.cos(t * 0.27 + L.ph) * 0.6;
+        const fade = G.clamp((ly - 0.35) / 1.0, 0, 1) * G.clamp((9.5 - ly) / 2.2, 0, 1);
+        const [x, y, z] = project([lx, ly, lz], cam);
+        if (z > 2 && x > -40 && x < rw + 40 && y > -40 && y < rh + 40) {
+          const sz = Math.min(L.sz * 22 / z, 11.0);
+          push(x, y, -sz, 0, 1.35, 0.72, 0.26, lanEnv * fade * 0.92);
+          // Warm reflection in the frozen lake ice
+          const [rx, ry, rz] = project([lx, -ly - 0.04, lz], cam);
+          if (rz > 2 && ry > -40 && ry < rh + 40) {
+            push(rx, ry, -sz * 0.85, 0, 1.15, 0.56, 0.22, lanEnv * fade * 0.32 * Math.exp(-ly * 0.22));
+          }
+        }
       }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, spriteBuf);
@@ -615,8 +795,19 @@
 
   function renderFrame(t) {
     const cam = computeCamera(t);
+    lastCam = cam;
     const pose = G.crystalPose(t);
     const early = t < 6;
+
+    // Smooth mood palette transition & decay cursor velocity / frost vignette
+    for (let i = 0; i < 3; i++) {
+      curAu1[i] += (targetMood.au1[i] - curAu1[i]) * 0.04;
+      curAu2[i] += (targetMood.au2[i] - curAu2[i]) * 0.04;
+      curAu3[i] += (targetMood.au3[i] - curAu3[i]) * 0.04;
+      curSky[i] += (targetMood.sky[i] - curSky[i]) * 0.04;
+    }
+    mouseVX *= 0.88; mouseVY *= 0.88;
+    frostV *= 0.955;
 
     // Heartbeat pulse (intro beats + user-triggered pulses!)
     let beat = 0, phase = 0;
@@ -682,7 +873,23 @@
     gl.uniform1f(pWorld.u.A, aurora); gl.uniform1f(pWorld.u.LOW, night); gl.uniform1f(pWorld.u.LP, G.TAU * t / 29.0);
     gl.uniform1f(pWorld.u.RING, ring); gl.uniform1f(pWorld.u.RA, ringLight);
     gl.uniform1f(pWorld.u.T, t); gl.uniform1f(pWorld.u.WARM, win); gl.uniform1f(pWorld.u.GLOW, spill);
-    gl.uniform1f(pWorld.u.BA, beat);
+    gl.uniform1f(pWorld.u.BA, beat); gl.uniform1f(pWorld.u.WIND, windFactor);
+    gl.uniform3fv(pWorld.u.AU1, curAu1); gl.uniform3fv(pWorld.u.AU2, curAu2);
+    gl.uniform3fv(pWorld.u.AU3, curAu3); gl.uniform3fv(pWorld.u.SKYTINT, curSky);
+    const ripFlat = new Float32Array(16);
+    for (let i = 0; i < 4; i++) {
+      ripFlat[i * 4] = ripples[i].x; ripFlat[i * 4 + 1] = ripples[i].z;
+      ripFlat[i * 4 + 2] = ripples[i].age; ripFlat[i * 4 + 3] = ripples[i].active;
+    }
+    gl.uniform4fv(pWorld.u.RIP, ripFlat);
+    const wishFlat = new Float32Array(12), wdirFlat = new Float32Array(6);
+    for (let i = 0; i < 3; i++) {
+      wishFlat[i * 4] = wishes[i].az; wishFlat[i * 4 + 1] = wishes[i].y;
+      wishFlat[i * 4 + 2] = wishes[i].u; wishFlat[i * 4 + 3] = wishes[i].active;
+      wdirFlat[i * 2] = wishes[i].dax; wdirFlat[i * 2 + 1] = wishes[i].day;
+    }
+    gl.uniform4fv(pWorld.u.WISH, wishFlat);
+    gl.uniform2fv(pWorld.u.WDIR, wdirFlat);
     drawQuad();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, hdrRT.fb);
@@ -823,6 +1030,7 @@
     gl.useProgram(pFinal.prog);
     bindTex(0, hdrRT.tex); gl.uniform1i(pFinal.u.S, 0);
     bindTex(1, src.tex); gl.uniform1i(pFinal.u.B, 1);
+    gl.uniform1f(pFinal.u.uFrostV, frostV);
     drawQuad();
   }
 
@@ -838,6 +1046,8 @@
       const dt = Math.min(0.05, (now - lastNow) / 1000);
       lastNow = now;
       worldTime += dt;
+      for (const r of ripples) if (r.active) { r.age += dt; if (r.age > 4.2) r.active = 0; }
+      for (const w of wishes) if (w.active) { w.u += dt / 1.35; if (w.u > 1.0) w.active = 0; }
       renderFrame(worldTime);
       fpsCount++;
       if (now - fpsTimer >= 1000) {

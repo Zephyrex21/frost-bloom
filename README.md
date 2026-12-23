@@ -45,8 +45,18 @@ A pure browser **WebGL2 / GLSL ES 3.00** experience with zero build step and zer
 - **Plays the full intro once** (`0 – 16.5 s`), then **settles seamlessly into a living infinite night** without dissolving or resetting
 - **Drag** — smooth damped 360° camera orbit around the frozen lake
 - **Scroll / Pinch** — zoom right into the frosted petals or pull back across the entire valley
-- **Double-click / `Space` / `Pulse`** — send a fresh golden-cyan heartbeat wave across all 336 flowers
-- **HUD** — `Pulse`, `Replay`, `High / Smooth` quality toggle, `Fullscreen`, `H` to hide UI, and live FPS badge
+- **Click the ice** — spawn localized concentric frost ripples & spark blooms right where you click
+- **Click the sky** — launch a shooting-star wish on demand
+- **Cursor swirl & fireflies** — snowflakes and golden wisps gently curve around your mouse
+- **Double-click / `Space` / `Pulse`** — send a heartbeat wave across all 336 flowers with creeping frost vignette
+- **Controls Drawer** — 4 smooth mood palettes (*Emerald*, *Solstice*, *Crimson*, *Golden*), 5 camera presets (*Horizon*, *Macro*, *Cabin*, *Mandala*, *Free*), Snow/Wind slider (`0.2× – 2.2×`), and `High / Smooth` quality toggle
+- **Procedural Ambient Audio (`Audio`)** — zero-file Web Audio winter wind, warm pad harmonics, and crystalline chimes triggered on pulses, ripples, and wishes
+- **Atmospheric layers** — floating sky lanterns with lake reflections, backlit drifting clouds, and breathing volumetric light shafts from the flower heart
+- **Clean Wallpaper Capture (`Capture`)** — downloads a crisp PNG snapshot with zero UI overlay
+
+### Deploy to Vercel or GitHub Pages
+- **Vercel:** Import this repository — [`vercel.json`](vercel.json) is preconfigured with `outputDirectory: "web"` (zero build step!).
+- **GitHub Pages:** Enable **Settings → Pages → Source: GitHub Actions** — [`.github/workflows/pages.yml`](.github/workflows/pages.yml) deploys `web/` automatically on every push to `main` *(free on public repos; GitHub Pro on private repos)*.
 
 ## Visual & Engineering Highlights
 
@@ -111,9 +121,12 @@ frost-bloom/
 ├── web/                # Zero-dependency interactive WebGL2 edition
 │   ├── index.html      # Full-viewport canvas, editorial title card & frosted-glass HUD
 │   ├── app.js          # WebGL2 engine, RGBA32F data textures & orbit/zoom/pulse controls
+│   ├── audio.js        # Procedural Web Audio ambient winter synth
 │   ├── shaders.js      # GLSL ES 3.00 shaders
 │   ├── geometry.js     # Fast procedural geometry, field & particle generators
 │   └── crystal_data.js # Crystal hull planes & edge definitions
+├── vercel.json         # Zero-config Vercel deployment (outputDirectory: web)
+├── .github/workflows/pages.yml # Automated GitHub Pages deployment workflow
 ├── assets/             # 1080p showcase renders
 ├── .gitignore
 └── LICENSE             # MIT License
