@@ -34,7 +34,7 @@ HOLD = T_END - 982 / FPS                        # +12.72 s extended enchanted ni
 # quality presets: grain density, field density, MSAA, crystal AA, mountain steps, snow, brightness gain
 PRESETS = {
     "nvidia60": dict(petal=16000, heart=2200, frost=220, field=((16, 18000), (60, 5200), (260, 1400)),
-                     msaa=0, gem_aa=1, gem_bounces=5, bud_hi=18, bud_lo=8, m_sky=76, m_ref=36, snow=3600,
+                     msaa=0, gem_aa=1, gem_bounces=4, bud_hi=12, bud_lo=5, m_sky=76, m_ref=36, snow=3600,
                      gain=1.42, haze=30000, mirror_near=36, ps=3.2, bg_scale=0.90, r_scale=1.0, fast_bloom=False),
     "smooth60": dict(petal=6500, heart=950, frost=140, field=((16, 5200), (60, 1400), (260, 360)),
                      msaa=0, gem_aa=1, gem_bounces=4, bud_hi=10, bud_lo=4, m_sky=48, m_ref=22, snow=1600,
@@ -2326,6 +2326,7 @@ def main():
                     help="auto (nvidia60 on NVIDIA, smooth60 on iGPU), fast, balanced, ultra")
     ap.add_argument("--fullscreen", action="store_true", help="run fullscreen")
     ap.add_argument("--windowed", action="store_true", help="show window title bar/frame")
+    ap.add_argument("--vsync", action="store_true", help="cap frame rate to monitor refresh rate")
     ap.add_argument("--snap", help="save PNGs at these seconds and exit, e.g. 0,2.3,9.3")
     ap.add_argument("--out", default="snaps", help="output folder for --snap")
     ap.add_argument("--video", help="save as 60 fps mp4 (needs ffmpeg)")
@@ -2390,7 +2391,7 @@ def main():
         flags |= pygame.FULLSCREEN
     elif not args.windowed:
         flags |= pygame.NOFRAME
-    pygame.display.set_mode((rw, rh), flags, vsync=1)
+    pygame.display.set_mode((rw, rh), flags, vsync=1 if args.vsync else 0)
     pygame.display.set_caption("ice flower")
     ctx = moderngl.create_context(require=430)
     gpu_name = ctx.info["GL_RENDERER"]
