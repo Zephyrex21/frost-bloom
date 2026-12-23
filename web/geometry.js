@@ -666,24 +666,38 @@
 
   function buildField(cfg) {
     const g = makeRng(12);
-    const target = cfg.field[0][0] + cfg.field[1][0] + cfg.field[2][0];
+    const tiers = cfg.field;
+    const target = tiers[0][0] + tiers[1][0] + tiers[2][0];
     const P = [];
-    let tries = 0;
-    while (P.length < target && tries < 200000) {
-      tries++;
-      const r = 2.3 + 25 * Math.pow(g.random(), 0.72);
-      const a = r > 6 ? g.normal(0, 0.62) : g.uniform(-2.0, 2.0);
+    // Pass 1: tight inner halo ring encircling the hero centerpiece flower evenly (360°)
+    const haloN = Math.min(18, Math.floor(target * 0.05));
+    for (let i = 0; i < haloN; i++) {
+      const a = (i / haloN) * TAU + g.uniform(-0.14, 0.14);
+      const r = g.uniform(2.05, 3.25);
+      const s = g.uniform(0.28, 0.44);
       const x = r * Math.sin(a), z = -r * Math.cos(a);
-      const s = g.uniform(0.30, 0.82) * (r > 3.2 ? 1.0 : 0.62);
-      if (z > -0.3 && Math.abs(x) < 1.9) continue;
-      if (Math.hypot(x, z) <= 1.25 + s) continue;
+      if (P.every(q => Math.hypot(x - q[0], z - q[1]) > 0.94 * (s + q[2]))) {
+        P.push([x, z, s, g.uniform(0, TAU)]);
+      }
+    }
+    // Pass 2: full 360° pond coverage filling every empty space seamlessly out to the shore
+    let tries = 0;
+    while (P.length < target && tries < 260000) {
+      tries++;
+      const r = 2.6 + 29.0 * Math.pow(g.random(), 0.68);
+      const a = g.uniform(0, TAU);
+      const x = r * Math.sin(a), z = -r * Math.cos(a);
+      const sizeScale = r < 4.5 ? 0.56 : r < 9.5 ? 0.82 : 1.0;
+      const s = g.uniform(0.26, 0.72) * sizeScale;
+      if (Math.hypot(x, z) <= 1.48 + s) continue;
       let ok = true;
       for (let i = 0; i < P.length; i++) {
-        if (Math.hypot(x - P[i][0], z - P[i][1]) <= 1.02 * (s + P[i][2])) { ok = false; break; }
+        if (Math.hypot(x - P[i][0], z - P[i][1]) <= 0.92 * (s + P[i][2])) { ok = false; break; }
       }
       if (ok) P.push([x, z, s, g.uniform(0, TAU)]);
     }
-    P.sort((a, b) => Math.hypot(a[0], a[1] - 5) - Math.hypot(b[0], b[1] - 5));
+    // Sort closest to origin/foreground first so inner rings receive higher grain detail & reflections
+    P.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
     const texData = new Float32Array(P.length * 8); // 2 vec4s per flower
     const pos = new Float32Array(P.length * 3);
     const rad = new Float32Array(P.length);
@@ -691,7 +705,7 @@
     for (let i = 0; i < P.length; i++) {
       const [x, z, s, turn] = P[i];
       const R = Math.hypot(x, z);
-      const b = waveArrival(R, BEATS[0] + 0.12) + g.uniform(0, 0.12);
+      const b = waveArrival(R, BEATS[0] + 0.12) + g.uniform(0, 0.14);
       texData[i * 8 + 0] = x; texData[i * 8 + 1] = z; texData[i * 8 + 2] = s; texData[i * 8 + 3] = turn;
       texData[i * 8 + 4] = b; texData[i * 8 + 5] = 9999; texData[i * 8 + 6] = g.random(); texData[i * 8 + 7] = 0;
       pos[i * 3 + 0] = x; pos[i * 3 + 1] = 0; pos[i * 3 + 2] = z;

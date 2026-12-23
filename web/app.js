@@ -6,21 +6,53 @@
   const G = window.FB_GEO;
   const S = window.FB_SHADERS;
 
+  // 5 thoughtfully tuned quality tiers: Smooth -> Balanced -> High -> Ultra -> Realistic
   const PRESETS = {
-    high: {
-      label: "High",
-      petal: 8000, heart: 1100, frost: 160,
-      field: [[16, 8500], [60, 2600], [260, 650]],
-      snow: 2400, haze: 16000, mirrorNear: 24,
-      ps: 3.1, gain: 1.65, rScale: 1.0, bgScale: 0.72,
-    },
     smooth: {
       label: "Smooth",
-      petal: 4200, heart: 650, frost: 100,
-      field: [[16, 4000], [60, 1100], [260, 280]],
-      snow: 1400, haze: 9000, mirrorNear: 12,
-      ps: 2.7, gain: 2.25, rScale: 0.75, bgScale: 0.55,
-    }
+      petal: 3200, heart: 500, frost: 80,
+      field: [[20, 2600], [90, 750], [210, 220]],
+      snow: 900, haze: 5500, mirrorNear: 0,
+      ps: 2.5, gain: 2.65, rScale: 0.70, bgScale: 0.50,
+      fastBloom: true, realism: 0.0,
+      fx: { lanterns: false, clouds: false, shafts: false, meteors: true, fireflies: false },
+    },
+    balanced: {
+      label: "Balanced",
+      petal: 5500, heart: 800, frost: 120,
+      field: [[22, 4800], [95, 1400], [280, 360]],
+      snow: 1600, haze: 10000, mirrorNear: 14,
+      ps: 2.8, gain: 2.05, rScale: 0.85, bgScale: 0.64,
+      fastBloom: true, realism: 0.0,
+      fx: { lanterns: true, clouds: true, shafts: false, meteors: true, fireflies: true },
+    },
+    high: {
+      label: "High",
+      petal: 8500, heart: 1200, frost: 160,
+      field: [[24, 8500], [110, 2400], [320, 620]],
+      snow: 2400, haze: 16000, mirrorNear: 28,
+      ps: 3.1, gain: 1.62, rScale: 1.0, bgScale: 0.76,
+      fastBloom: false, realism: 0.0,
+      fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
+    },
+    ultra: {
+      label: "Ultra",
+      petal: 14000, heart: 1900, frost: 210,
+      field: [[28, 13000], [120, 3600], [340, 900]],
+      snow: 3200, haze: 24000, mirrorNear: 46,
+      ps: 3.4, gain: 1.38, rScale: 1.0, bgScale: 0.90,
+      fastBloom: false, realism: 0.55,
+      fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
+    },
+    realistic: {
+      label: "Realistic",
+      petal: 18500, heart: 2500, frost: 250,
+      field: [[32, 16500], [130, 4400], [370, 1100]],
+      snow: 3800, haze: 28000, mirrorNear: 68,
+      ps: 3.5, gain: 1.25, rScale: 1.0, bgScale: 1.0,
+      fastBloom: false, realism: 1.0,
+      fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
+    },
   };
 
   const canvas = document.getElementById("gl");
@@ -35,12 +67,27 @@
   const btnAudio = document.getElementById("btnAudio");
   const btnSnap = document.getElementById("btnSnap");
   const btnReplay = document.getElementById("btnReplay");
-  const btnQuality = document.getElementById("btnQuality");
+  const btnReset = document.getElementById("btnReset");
   const btnFs = document.getElementById("btnFs");
   const windSlider = document.getElementById("windSlider");
   const windVal = document.getElementById("windVal");
+  const auSlider = document.getElementById("auSlider");
+  const auVal = document.getElementById("auVal");
+  const expSlider = document.getElementById("expSlider");
+  const expVal = document.getElementById("expVal");
+  const bloomSlider = document.getElementById("bloomSlider");
+  const bloomVal = document.getElementById("bloomVal");
   const errEl = document.getElementById("err");
   const audio = window.FrostAudio;
+
+  // User adjustable effect toggles & multipliers
+  let fxState = { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true };
+  let auPower = 1.0, exposure = 1.0, bloomK = 1.0;
+  let autoOrbit = false;
+  // Pre-allocated zero-GC uniform typed arrays
+  const ripFlat = new Float32Array(16);
+  const wishFlat = new Float32Array(12);
+  const wdirFlat = new Float32Array(6);
 
   // 4 smooth mood palettes
   const MOODS = {
@@ -110,9 +157,20 @@
   // Detect rough GPU tier for smart auto preset
   const dbg = gl.getExtension("WEBGL_debug_renderer_info");
   const gpuName = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : "WebGL2";
-  const isMobileOrWeak = /android|iphone|ipad|swiftshader|llvmpipe|intel/i.test(gpuName);
-  let qualityKey = isMobileOrWeak ? "smooth" : "high";
-  btnQuality.textContent = PRESETS[qualityKey].label;
+  const isMobileOrWeak = /android|iphone|ipad|swiftshader|llvmpipe/i.test(gpuName);
+  const isIntegrated = /intel|radeon\(tm\) graphics/i.test(gpuName);
+  let qualityKey = isMobileOrWeak ? "smooth" : isIntegrated ? "balanced" : "high";
+  function syncQualityUI() {
+    document.querySelectorAll("#qualityChips .chip").forEach(c => {
+      c.classList.toggle("active", c.dataset.q === qualityKey);
+    });
+    const pFx = PRESETS[qualityKey].fx;
+    fxState = { lanterns: pFx.lanterns, clouds: pFx.clouds, shafts: pFx.shafts, meteors: pFx.meteors, fireflies: pFx.fireflies };
+    document.querySelectorAll("#fxChips .chip").forEach(c => {
+      c.classList.toggle("active", !!fxState[c.dataset.fx]);
+    });
+  }
+  syncQualityUI();
 
   function compileShader(type, src) {
     const sh = gl.createShader(type);
@@ -241,6 +299,8 @@
   let fieldTex = null, vaoGrain = null, vaoField = null, vaoFrost = null, vaoIce = null, vaoSprite = null;
   let ordBuf = null, spriteBuf = null, spriteArr = null;
   let whereArr = null, rootArr = null, idsArr = null, ordOut = null;
+  let visPool = null, idxPool = null, keyPool = null;
+  let lastSortCamX = 999, lastSortCamZ = 999, lastSortCamW = 999, lastSortAlive = -1;
   let petalParts = 17, outerPetals = 12;
 
   function buildSceneAssets(key) {
@@ -295,6 +355,10 @@
     rootArr = new Float32Array(totalInst * 3);
     idsArr = new Float32Array(totalInst * 2);
     ordOut = new Float32Array(totalInst * 2);
+    visPool = new Int32Array(totalInst);
+    idxPool = new Int32Array(totalInst);
+    keyPool = new Float32Array(totalInst);
+    lastSortCamX = 999; lastSortAlive = -1;
     const np = flower.parts.length;
     for (let f = -1; f < field.count; f++) {
       const fx = f < 0 ? 0 : field.list[f][0];
@@ -429,6 +493,7 @@
     if (!dragging || !interactive) return;
     const dx = e.clientX - lastX, dy = e.clientY - lastY;
     movedDist += Math.hypot(dx, dy);
+    if (movedDist > 4) autoOrbit = false;
     lastX = e.clientX; lastY = e.clientY;
     tYaw -= dx * 0.0055;
     tEl = G.clamp(tEl + dy * 0.0045, 0.045, 1.38);
@@ -495,10 +560,33 @@
     a.click();
   });
   btnReplay.addEventListener("click", replayIntro);
-  btnQuality.addEventListener("click", () => {
-    qualityKey = qualityKey === "high" ? "smooth" : "high";
-    btnQuality.textContent = PRESETS[qualityKey].label;
-    buildSceneAssets(qualityKey);
+  btnReset.addEventListener("click", () => {
+    windFactor = 1.0; auPower = 1.0; exposure = 1.0; bloomK = 1.0; autoOrbit = false;
+    windSlider.value = 1.0; windVal.textContent = "1.0×";
+    auSlider.value = 1.0; auVal.textContent = "1.0×";
+    expSlider.value = 1.0; expVal.textContent = "1.0×";
+    bloomSlider.value = 1.0; bloomVal.textContent = "1.0×";
+    targetMood = MOODS.emerald;
+    document.querySelectorAll("#moodChips .chip").forEach(c => c.classList.toggle("active", c.dataset.mood === "emerald"));
+    document.querySelectorAll("#camChips .chip").forEach(c => c.classList.toggle("active", c.dataset.cam === "horizon"));
+    const hp = CAM_PRESETS.horizon;
+    tYaw = hp.yaw; tEl = hp.el; tDist = hp.dist; tUp = hp.up;
+    syncQualityUI();
+    if (audio) audio.setWind(1.0);
+  });
+  document.querySelectorAll("#qualityChips .chip").forEach((el) => {
+    el.addEventListener("click", () => {
+      qualityKey = el.dataset.q;
+      syncQualityUI();
+      buildSceneAssets(qualityKey);
+    });
+  });
+  document.querySelectorAll("#fxChips .chip").forEach((el) => {
+    el.addEventListener("click", () => {
+      const k = el.dataset.fx;
+      fxState[k] = !fxState[k];
+      el.classList.toggle("active", fxState[k]);
+    });
   });
   btnFs.addEventListener("click", () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
@@ -515,6 +603,12 @@
     el.addEventListener("click", () => {
       document.querySelectorAll("#camChips .chip").forEach(c => c.classList.remove("active"));
       el.classList.add("active");
+      if (el.dataset.cam === "auto") {
+        interactive = true; autoOrbit = true;
+        tEl = 0.22; tDist = 7.4; tUp = 0.72;
+        return;
+      }
+      autoOrbit = false;
       const p = CAM_PRESETS[el.dataset.cam];
       if (p) {
         interactive = true;
@@ -526,6 +620,18 @@
     windFactor = parseFloat(windSlider.value);
     windVal.textContent = windFactor.toFixed(1) + "×";
     if (audio) audio.setWind(windFactor);
+  });
+  auSlider.addEventListener("input", () => {
+    auPower = parseFloat(auSlider.value);
+    auVal.textContent = auPower.toFixed(1) + "×";
+  });
+  expSlider.addEventListener("input", () => {
+    exposure = parseFloat(expSlider.value);
+    expVal.textContent = exposure.toFixed(1) + "×";
+  });
+  bloomSlider.addEventListener("input", () => {
+    bloomK = parseFloat(bloomSlider.value);
+    bloomVal.textContent = bloomK.toFixed(1) + "×";
   });
 
   // Camera math (smoothly blends intro cinematography -> interactive mouse orbit)
@@ -552,6 +658,7 @@
         }
       }
     } else {
+      if (autoOrbit && !dragging) tYaw += 0.0022;
       yaw += (tYaw - yaw) * 0.08;
       el += (tEl - el) * 0.08;
       dist += (tDist - dist) * 0.09;
@@ -692,7 +799,7 @@
       push(x, y, Math.min(size, 30), partsObj.snowPhase[i * 3 + 2] + partsObj.snowSpin[i] * a, 0.45, 0.75, 1.0, al);
     }
     // 140 rising golden & icy-cyan fireflies (gently attracted to cursor!)
-    const ffEnv = G.ease(4.5, 7.2, t);
+    const ffEnv = fxState.fireflies ? G.ease(4.5, 7.2, t) : 0;
     if (ffEnv > 0.01) {
       for (let i = 0; i < partsObj.ffCount; i++) {
         const py = (partsObj.ffPos[i * 3 + 1] + partsObj.ffSpd[i] * t) % 3.8;
@@ -714,7 +821,7 @@
       }
     }
     // Gentle floating warm sky lanterns rising from the cabin shore + lake reflections
-    const lanEnv = G.ease(7.6, 11.2, t);
+    const lanEnv = fxState.lanterns ? G.ease(7.6, 11.2, t) : 0;
     if (lanEnv > 0.01) {
       for (const L of LANTERNS) {
         const ly = 0.35 + ((L.y0 + t * L.spd) % 9.2);
@@ -738,14 +845,33 @@
     return n;
   }
 
+  // Zero-GC typed sort (in-place quicksort over Int32Array indices)
+  function qsortIdx(order, keys, lo, hi) {
+    if (lo >= hi) return;
+    const pivot = keys[order[(lo + hi) >> 1]];
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (keys[order[i]] < pivot) i++;
+      while (keys[order[j]] > pivot) j--;
+      if (i <= j) {
+        const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+        i++; j--;
+      }
+    }
+    if (lo < j) qsortIdx(order, keys, lo, j);
+    if (i < hi) qsortIdx(order, keys, i, hi);
+  }
+
   function drawIce(t, cam, mirror) {
     const np = flower.parts.length;
     const asp = rw / rh;
-    const visIdx = [];
-    for (let p = 0; p < np; p++) visIdx.push(p); // hero flower always
+    let visLen = 0;
+    for (let p = 0; p < np; p++) visPool[visLen++] = p;
+    let aliveCount = 0;
     if (t > G.BEATS[0]) {
       for (let f = 0; f < field.count; f++) {
         if (field.born[f] > t) continue;
+        aliveCount++;
         const qx = field.pos[f * 3] - cam.eye[0];
         const qy = -cam.eye[1];
         const qz = field.pos[f * 3 + 2] - cam.eye[2];
@@ -753,9 +879,9 @@
         if (zf <= -field.rad[f]) continue;
         const xf = Math.abs(qx * cam.u[0] + qy * cam.u[1] + qz * cam.u[2]);
         if (xf > zf * (asp * G.TAN * 1.18) + field.rad[f]) continue;
-        const cnt = f < 20 ? np : f < 75 ? petalParts : f < 150 ? outerPetals : 6;
+        const cnt = f < 24 ? np : f < 85 ? petalParts : f < 175 ? outerPetals : 6;
         const base = (f + 1) * np;
-        for (let p = 0; p < cnt; p++) visIdx.push(base + p);
+        for (let p = 0; p < cnt; p++) visPool[visLen++] = base + p;
       }
     }
     const mirLimit = (cfg.mirrorNear + 1) * np;
@@ -763,10 +889,11 @@
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(vaoIce);
 
-    for (const mir of [mirror * 1.15, 0]) {
-      const items = [];
-      for (let i = 0; i < visIdx.length; i++) {
-        const idx = visIdx[i];
+    const mirPasses = mirror > 0.01 && cfg.mirrorNear > 0 ? [mirror * 1.15, 0] : [0];
+    for (const mir of mirPasses) {
+      let n = 0;
+      for (let i = 0; i < visLen; i++) {
+        const idx = visPool[i];
         if (mir > 0 && idx >= mirLimit) continue;
         const rx = rootArr[idx * 3] - cam.eye[0];
         const ry = rootArr[idx * 3 + 1] - cam.eye[1];
@@ -776,19 +903,25 @@
         const py = (mir > 0 ? -whereArr[idx * 3 + 1] : whereArr[idx * 3 + 1]) - cam.eye[1];
         const pz = whereArr[idx * 3 + 2] - cam.eye[2];
         const dPart = px * cam.w[0] + py * cam.w[1] + pz * cam.w[2];
-        items.push([idx, -(Math.round(dRoot * 100) + G.clamp(dPart - dRoot, -2, 2))]);
+        idxPool[n] = idx;
+        keyPool[n] = -(Math.round(dRoot * 100) + G.clamp(dPart - dRoot, -2, 2));
+        n++;
       }
-      if (!items.length) continue;
-      items.sort((a, b) => a[1] - b[1]);
-      for (let i = 0; i < items.length; i++) {
-        const idx = items[i][0];
+      if (!n) continue;
+      // Use temporary integer permutation inside visPool slice? Safer: allocate one Int32Array once
+      if (!drawIce._perm || drawIce._perm.length < n) drawIce._perm = new Int32Array(n + 512);
+      const perm = drawIce._perm;
+      for (let i = 0; i < n; i++) perm[i] = i;
+      qsortIdx(perm, keyPool, 0, n - 1);
+      for (let i = 0; i < n; i++) {
+        const idx = idxPool[perm[i]];
         ordOut[i * 2] = idsArr[idx * 2];
         ordOut[i * 2 + 1] = idsArr[idx * 2 + 1];
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, ordBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, ordOut.subarray(0, items.length * 2));
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, ordOut.subarray(0, n * 2));
       gl.uniform1f(pIce.u.MIR, mir);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, iceVerts, items.length);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, iceVerts, n);
     }
     gl.blendFunc(gl.ONE, gl.ONE);
   }
@@ -874,15 +1007,18 @@
     gl.uniform1f(pWorld.u.RING, ring); gl.uniform1f(pWorld.u.RA, ringLight);
     gl.uniform1f(pWorld.u.T, t); gl.uniform1f(pWorld.u.WARM, win); gl.uniform1f(pWorld.u.GLOW, spill);
     gl.uniform1f(pWorld.u.BA, beat); gl.uniform1f(pWorld.u.WIND, windFactor);
+    gl.uniform1f(pWorld.u.uAuPower, auPower);
+    gl.uniform1f(pWorld.u.uCloudsOn, fxState.clouds ? 1 : 0);
+    gl.uniform1f(pWorld.u.uShaftsOn, fxState.shafts ? 1 : 0);
+    gl.uniform1f(pWorld.u.uMeteorsOn, fxState.meteors ? 1 : 0);
+    gl.uniform1f(pWorld.u.uRealism, cfg.realism);
     gl.uniform3fv(pWorld.u.AU1, curAu1); gl.uniform3fv(pWorld.u.AU2, curAu2);
     gl.uniform3fv(pWorld.u.AU3, curAu3); gl.uniform3fv(pWorld.u.SKYTINT, curSky);
-    const ripFlat = new Float32Array(16);
     for (let i = 0; i < 4; i++) {
       ripFlat[i * 4] = ripples[i].x; ripFlat[i * 4 + 1] = ripples[i].z;
       ripFlat[i * 4 + 2] = ripples[i].age; ripFlat[i * 4 + 3] = ripples[i].active;
     }
     gl.uniform4fv(pWorld.u.RIP, ripFlat);
-    const wishFlat = new Float32Array(12), wdirFlat = new Float32Array(6);
     for (let i = 0; i < 3; i++) {
       wishFlat[i * 4] = wishes[i].az; wishFlat[i * 4 + 1] = wishes[i].y;
       wishFlat[i * 4 + 2] = wishes[i].u; wishFlat[i * 4 + 3] = wishes[i].active;
@@ -1003,12 +1139,13 @@
       gl.drawArrays(gl.POINTS, 0, spN);
     }
 
-    // 7. HDR Bloom + filmic tone mapping directly to canvas
+    // 7. HDR Bloom (fast skip on Smooth/Balanced) + filmic tone mapping directly to canvas
     gl.disable(gl.BLEND);
     let src = hdrRT;
+    const bloomStart = cfg.fastBloom ? 1 : 0;
     gl.useProgram(pDown.prog);
     gl.uniform1i(pDown.u.S, 0);
-    for (let i = 0; i < mipRT.length; i++) {
+    for (let i = bloomStart; i < mipRT.length; i++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, mipRT[i].fb);
       gl.viewport(0, 0, mipRT[i].w, mipRT[i].h);
       bindTex(0, src.tex);
@@ -1016,8 +1153,8 @@
       src = mipRT[i];
     }
     gl.useProgram(pUp.prog);
-    gl.uniform1i(pUp.u.S, 0); gl.uniform1i(pUp.u.B, 1); gl.uniform1f(pUp.u.K, 0.62);
-    for (let i = 5; i >= 0; i--) {
+    gl.uniform1i(pUp.u.S, 0); gl.uniform1i(pUp.u.B, 1); gl.uniform1f(pUp.u.K, cfg.fastBloom ? 0.68 : 0.62);
+    for (let i = 5; i >= bloomStart; i--) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, blurRT[i].fb);
       gl.viewport(0, 0, blurRT[i].w, blurRT[i].h);
       bindTex(0, src.tex);
@@ -1031,6 +1168,9 @@
     bindTex(0, hdrRT.tex); gl.uniform1i(pFinal.u.S, 0);
     bindTex(1, src.tex); gl.uniform1i(pFinal.u.B, 1);
     gl.uniform1f(pFinal.u.uFrostV, frostV);
+    gl.uniform1f(pFinal.u.uExposure, exposure);
+    gl.uniform1f(pFinal.u.uBloomK, bloomK);
+    gl.uniform1f(pFinal.u.uRealism, cfg.realism);
     drawQuad();
   }
 

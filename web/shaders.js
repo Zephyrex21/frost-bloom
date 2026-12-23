@@ -193,8 +193,7 @@ void main() {
             P = Y * q * f0.z + vec3(f0.x, 0., f0.y);
             N = Y * N;
             float R = length(f0.xy);
-            float gap = exp(-f0.x * f0.x / 1.1) * exp(-max(-f0.y - 2., 0.) / 5.);
-            C *= tint * mix(.62, .42, smoothstep(4., 22., R)) * (1. - .62 * gap)
+            C *= tint * mix(.66, .46, smoothstep(4., 26., R))
                 * (1. + (T > 7.6 ? .95 : 2.) * exp(-pow((R - RING) / (.5 + .10 * R), 2.)));
             float zz = dot(P - EYE, CW_);
             if (zz < .6) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
@@ -377,9 +376,9 @@ void main() {
         mat3 Y = mat3(cy, 0., -sy, 0., 1., 0., sy, 0., cy);
         q = Y * q * f0.z + vec3(f0.x, 0., f0.y);
         n = Y * n; nf = Y * nf;
-        float R = length(f0.xy), gap = exp(-f0.x * f0.x / 1.1) * exp(-max(-f0.y - 2., 0.) / 5.);
-        lit = vec4(mix(vec3(.76, 1.0, 1.08), vec3(1.0, .98, 1.04), f1.z) * mix(.82, .50, smoothstep(4., 22., R))
-            * (1. - .45 * gap) * (1. + (T > 7.6 ? .75 : 1.3) * exp(-pow((R - RING) / (.5 + .10 * R), 2.))),
+        float R = length(f0.xy);
+        lit = vec4(mix(vec3(.76, 1.0, 1.08), vec3(1.0, .98, 1.04), f1.z) * mix(.86, .54, smoothstep(4., 26., R))
+            * (1. + (T > 7.6 ? .75 : 1.3) * exp(-pow((R - RING) / (.5 + .10 * R), 2.))),
             clamp((RING - R) / (.5 + .10 * R), -50., 50.));
     }
     P = q; N = n; Nf = nf; pt = float(p);
@@ -663,6 +662,7 @@ in vec2 uv;
 uniform vec3 EYE, CW_, CU, CV, CC;
 uniform vec3 AU1, AU2, AU3, SKYTINT;
 uniform float ASP, TF, SHY, A, LP, RING, RA, LOW, T, WARM, GLOW, BA, WIND;
+uniform float uAuPower, uCloudsOn, uShaftsOn, uMeteorsOn, uRealism;
 uniform vec4 RIP[4];   // (worldX, worldZ, age, strength)
 uniform vec4 WISH[3];  // (azStart, yStart, uProgress, active)
 uniform vec2 WDIR[3];  // (dAz, dY)
@@ -795,10 +795,10 @@ vec3 night(vec3 d, float st) {
     float az = atan(d.x, -d.z);
     vec3 c = mix(vec3(.0026, .0075, .021), vec3(.0008, .0018, .0075), smoothstep(0., .45, d.y)) * SKYTINT * LOW;
     vec3 au = aurora(d);
-    c += au * sqrt(au) * A * .26;
-    c += clouds(d);
+    c += au * sqrt(au) * A * .26 * uAuPower;
+    if (uCloudsOn > .5) c += clouds(d);
     c += moon_sky(d, st);
-    c += meteors(d);
+    if (uMeteorsOn > .5) c += meteors(d);
     float mw = (d.y - .20) * .8 - az * .62 + .05 * sin(az * 9.);
     float band = exp(-mw * mw / .012) * (.35 + .9 * vn(vec2(az * 22., d.y * 22.)) * vn(vec2(az * 61., d.y * 61.) + 4.) * 2.);
     c += vec3(.030, .036, .070) * band * .42 * LOW * st;
@@ -847,7 +847,12 @@ vec3 land(vec3 ro, vec3 d, float st) {
             vec3 li = vec3(.075, .125, .235) * mo * mo * .85 + vec3(.0025, .0055, .014)
                 + A * .42 * (vec3(.020, .115, .090) * max(n.y, 0.) + vec3(.050, .020, .095) * max(n.x, 0.));
             float fog = clamp(1. - exp(-max(t - 60., 0.) / 150.) * .96 + .35 * exp(-p.y * .55), 0., 1.);
-            c = mix(al * li * LOW, vec3(.0022, .0080, .0165) * (LOW + .9 * A), fog * .66);
+            vec3 mcol = al * li * LOW;
+            if (uRealism > .01) {
+                float rimSc = pow(1. - clamp(dot(n, -d), 0., 1.), 3.) * max(n.y, 0.);
+                mcol += (AU1 * .28 + vec3(.32, .52, .88)) * rimSc * LOW * uRealism * .22;
+            }
+            c = mix(mcol, vec3(.0022, .0080, .0165) * (LOW + .9 * A), fog * .66);
         }
     }
     float bank = sh + .0045 + .0030 * vn(vec2(az * 24., 3.)) * (.3 + .7 * away(az));
@@ -904,7 +909,10 @@ vec3 land(vec3 ro, vec3 d, float st) {
 void main() {
     vec2 p = uv * 2. - 1.;
     vec3 d = normalize(CW_ + CU * p.x * ASP * TF + CV * (p.y - SHY) * TF);
-    if (d.y > -EYE.y / coast(atan(d.x, -d.z)) + .0045) { o = vec4(land(EYE, d, 1.) + flowerShafts(EYE, d), 1.); return; }
+    if (d.y > -EYE.y / coast(atan(d.x, -d.z)) + .0045) {
+        o = vec4(land(EYE, d, 1.) + (uShaftsOn > .5 ? flowerShafts(EYE, d) * (1. + .35 * uRealism) : vec3(0.)), 1.);
+        return;
+    }
     float t = (EYE.y + .02) / max(-d.y, 1e-4);
     vec2 g = (EYE + d * t).xz;
     float R = length(g), far = exp(-t * .05), nr = exp(-t * .13);
@@ -947,7 +955,18 @@ void main() {
         vec3 rc = mix(AU1, vec3(.85, .96, 1.35), .45);
         c += rc * (ring1 + ring2 + spark) * (.35 + .95 * cr) * envR * .78;
     }
-    c += flowerShafts(EYE, d) * .45;
+    if (uShaftsOn > .5) c += flowerShafts(EYE, d) * (.45 + .22 * uRealism);
+    if (uRealism > .01) {
+        // Diamond snow-sparkle glint & faint subsurface caustic shimmer beneath the ice
+        vec2 spCell = floor(g * 16.0);
+        float shh = h2(spCell + 91.7);
+        if (shh > .972) {
+            float tw = pow(max(sin(shh * 420. + T * 3.1 + dot(d.xz, vec2(17., 23.))), 0.), 10.);
+            c += vec3(.85, 1.15, 1.55) * tw * (.35 + .65 * nr) * uRealism * .65;
+        }
+        float caust = pow(vn(g * 2.8 + vec2(T * .09, -T * .06)) * vn(g * 3.7 - vec2(T * .07, T * .08)), 2.);
+        c += mix(AU1, vec3(.14, .48, .85), .55) * caust * nr * (LOW * .4 + .6 * A) * uRealism * .09;
+    }
     float mp = pow(max(dot(normalize(vec3(r.x, abs(r.y), r.z)), MOON_DIR), 0.), 44.);
     c += vec3(.26, .44, .76) * mp * LOW * (.18 + .78 * cr) * exp(-t * .022) * .42;
     o = vec4(c, 1.);
@@ -991,18 +1010,33 @@ void main() {
   const FINAL_FS = HDR + NOISE + `
 in vec2 uv;
 uniform sampler2D S, B;
-uniform float uFrostV;
+uniform float uFrostV, uExposure, uBloomK, uRealism;
 out vec4 o;
 void main() {
-    vec3 c = texture(S, uv).rgb * 1.25 + texture(B, uv).rgb * vec3(.85, .97, 1.12) * .24;
-    float m = max(c.r, max(c.g, c.b));
     vec2 v = uv - .5;
+    vec3 baseCol;
+    if (uRealism > .01) {
+        // Subtle optical chromatic lens fringe toward screen edges in Realistic/Ultra mode
+        float ca = dot(v, v) * .0038 * uRealism;
+        baseCol = vec3(
+            texture(S, uv + v * ca).r,
+            texture(S, uv).g,
+            texture(S, uv - v * ca).b
+        );
+    } else {
+        baseCol = texture(S, uv).rgb;
+    }
+    vec3 c = baseCol * (1.25 * uExposure) + texture(B, uv).rgb * vec3(.85, .97, 1.12) * (.24 * uBloomK);
+    float m = max(c.r, max(c.g, c.b));
     vec3 x = 1. - exp(-1.45 * c);
     vec3 h = c / max(m, 1e-4) * (1. - exp(-1.45 * m));
     c = mix(x, h, .45);
+    if (uRealism > .01) {
+        // Gentle filmic micro-contrast boost
+        c = mix(c, smoothstep(0., 1., c), .18 * uRealism);
+    }
     c += vec3(.0010, .0022, .0085) * (1. - .8 * dot(v, v));
     c *= 1. - .55 * dot(v, v);
-    // Subtle crystalline frost vignette creeping in from the corners on pulse
     if (uFrostV > .004) {
         float ed = smoothstep(.30, .78, length(v * vec2(1.08, 1.22)));
         float ice = vn(uv * vec2(26., 15.)) * .6 + vn(uv * vec2(62., 36.)) * .4;

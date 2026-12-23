@@ -8,7 +8,10 @@
 ![OpenGL](https://img.shields.io/badge/OpenGL-4.3-5586A4?style=flat-square&logo=opengl&logoColor=white)
 ![WebGL2](https://img.shields.io/badge/WebGL2-GLSL%20ES%203.00-990000?style=flat-square&logo=webgl&logoColor=white)
 ![Performance](https://img.shields.io/badge/1080p-60%2B%20FPS-00C896?style=flat-square)
+![Live](https://img.shields.io/badge/Live-Vercel-000000?style=flat-square&logo=vercel&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
+
+**[Live Interactive Demo →](https://frost-bloom-tau.vercel.app)**
 
 <br>
 
@@ -49,7 +52,9 @@ A pure browser **WebGL2 / GLSL ES 3.00** experience with zero build step and zer
 - **Click the sky** — launch a shooting-star wish on demand
 - **Cursor swirl & fireflies** — snowflakes and golden wisps gently curve around your mouse
 - **Double-click / `Space` / `Pulse`** — send a heartbeat wave across all 336 flowers with creeping frost vignette
-- **Controls Drawer** — 4 smooth mood palettes (*Emerald*, *Solstice*, *Crimson*, *Golden*), 5 camera presets (*Horizon*, *Macro*, *Cabin*, *Mandala*, *Free*), Snow/Wind slider (`0.2× – 2.2×`), and `High / Smooth` quality toggle
+- **Controls Drawer** — **5 quality tiers** (*Smooth*, *Balanced*, *High*, *Ultra*, *Realistic*), 4 smooth mood palettes (*Emerald*, *Solstice*, *Crimson*, *Golden*), 5 camera presets (*Horizon*, *Macro*, *Cabin*, *Mandala*, *Auto Orbit*), 5 effect toggles (*Lanterns*, *Clouds*, *Shafts*, *Meteors*, *Fireflies*), and 4 tuning sliders (*Snow & Wind*, *Aurora Glow*, *Exposure*, *Bloom*)
+- **Full 360° pond coverage** — inner halo ring + hundreds of glowing blooms encircling the giant centerpiece flower from every angle
+- **Realistic Mode FX** — twinkling diamond ice sparkles, subsurface caustic shimmer, aurora mountain rim scatter, optical lens fringe & filmic clarity (zero-cost gated off in *Smooth* / *Balanced*)
 - **Procedural Ambient Audio (`Audio`)** — zero-file Web Audio winter wind, warm pad harmonics, and crystalline chimes triggered on pulses, ripples, and wishes
 - **Atmospheric layers** — floating sky lanterns with lake reflections, backlit drifting clouds, and breathing volumetric light shafts from the flower heart
 - **Clean Wallpaper Capture (`Capture`)** — downloads a crisp PNG snapshot with zero UI overlay
