@@ -47,7 +47,7 @@ Originally inspired by and built on the MIT-licensed [`koinoxlovesentropy/ice-fl
 - **Pre-baked GPU textures (`BAKE_HGT`, `BAKE_VOR`)** — Static 6-octave ridged mountain heightmap and periodic Voronoi hairline ice cracks are baked once at startup into `512×512` `r16f` textures instead of recomputed per pixel every frame.
 - **Translucent ice petals & grain clouds** — 17 frosted petals and 11 heart needles with Fresnel reflections, heart glow transmission, veined heartbeat sparks, and dual-position particle clouds (flower ↔ crystal).
 - **Atmospheric night sky (`WORLD`)** — 3-layer aurora borealis with vertical rays and magenta fringe, moon & rippling lake light path, 3 choreographed shooting stars with lake reflections, Milky Way stars, pine silhouettes, drifting valley mist, and curling cabin chimney smoke.
-- **Zero-copy OpenGL presentation** — Live mode renders straight to a `pygame.OPENGL | pygame.DOUBLEBUF` swapchain with VSync, eliminating the per-frame GPU→CPU `read()` stall and CPU scaling.
+- **Zero-copy OpenGL presentation** — Live mode renders straight to a `pygame.OPENGL | pygame.DOUBLEBUF` swapchain uncapped by default (with optional `--vsync`), eliminating the per-frame GPU→CPU `read()` stall and CPU scaling.
 - **Multi-tier LOD & frustum culling** — Distance-based petal/noise LOD, off-screen grain culling in `GRAIN_VS`, occluded-grain skipping during crystal re-assembly, and foreground-only reflection passes.
 
 ## Performance
@@ -58,7 +58,7 @@ Measured across the animation pipeline during optimization:
 |---|---|---:|---:|---:|---:|
 | **AMD Radeon iGPU** (original `balanced`) | `1536×864` | `23.5 s` | `25.5 FPS` | `8.4 – 9.5 FPS` | `5.8 FPS` |
 | **AMD Radeon iGPU** (optimized `smooth60`) | `1536×864` display | **`7.3 s`** | **`97.3 FPS`** | **`61.6 – 65.6 FPS`** | **`78.6 FPS`** |
-| **NVIDIA GTX 1650 Ti** (`nvidia60`) | **`1920×1080` native** | **`9.7 s`** | **`60.0 FPS` (locked)** | **`60.0 FPS` (locked)** | `30 – 56 FPS` |
+| **NVIDIA GTX 1650 Ti** (`nvidia60`, uncapped) | **`1920×1080` native** | **`9.7 s`** | **`94.0 FPS`** | **`60.9 – 63.1 FPS`** | **`77.1 – 79.4 FPS`** |
 
 > **Tip (Windows laptops with hybrid GPUs):** Open **Settings → System → Display → Graphics**, add `.venv\Scripts\python.exe`, and select **High Performance (NVIDIA GPU)**. `frost-bloom` automatically detects NVIDIA GPUs and selects `nvidia60`.
 
@@ -87,6 +87,7 @@ python -m venv .venv
 python ice_flower.py                         # auto preset, borderless native 16:9
 python ice_flower.py --windowed              # show title bar & live FPS readout
 python ice_flower.py --fullscreen            # exclusive fullscreen
+python ice_flower.py --vsync                 # cap frame rate to monitor refresh rate
 python ice_flower.py --res 1920x1080         # override display resolution
 python ice_flower.py --scale 0.8             # internal render scale factor
 python ice_flower.py --quality nvidia60      # 1080p 60 FPS (auto on NVIDIA GPUs)
