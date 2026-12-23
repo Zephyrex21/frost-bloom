@@ -25,24 +25,45 @@ import moderngl
 import numpy as np
 import pygame
 
-W, H, FPS = 1080, 1920, 60
-FRAMES = 982                                    # 18 beats at 66 BPM
-T_END = FRAMES / FPS                            # 16.37 s
-BEAT = T_END / 18
+W, H, FPS = 1920, 1080, 60
+FRAMES = 1745                                   # 32 beats at 66 BPM
+T_END = FRAMES / FPS                            # 29.08 s
+BEAT = T_END / 32
+HOLD = T_END - 982 / FPS                        # +12.72 s extended enchanted night act
+
+# quality presets: grain density, field density, MSAA, crystal AA, mountain steps, snow, brightness gain
+PRESETS = {
+    "nvidia60": dict(petal=16000, heart=2200, frost=220, field=((16, 18000), (60, 5200), (260, 1400)),
+                     msaa=0, gem_aa=1, gem_bounces=5, bud_hi=18, bud_lo=8, m_sky=76, m_ref=36, snow=3600,
+                     gain=1.42, haze=30000, mirror_near=36, ps=3.2, bg_scale=0.90, r_scale=1.0, fast_bloom=False),
+    "smooth60": dict(petal=6500, heart=950, frost=140, field=((16, 5200), (60, 1400), (260, 360)),
+                     msaa=0, gem_aa=1, gem_bounces=4, bud_hi=10, bud_lo=4, m_sky=48, m_ref=22, snow=1600,
+                     gain=2.10, haze=14000, mirror_near=10, ps=2.6, bg_scale=0.55, r_scale=0.75, fast_bloom=True),
+    "fast": dict(petal=5000, heart=800, frost=100, field=((16, 5500), (60, 1500), (260, 380)),
+                 msaa=0, gem_aa=1, gem_bounces=3, bud_hi=10, bud_lo=4, m_sky=40, m_ref=18, snow=1600,
+                 gain=2.35, haze=11000, mirror_near=8, ps=2.4, bg_scale=0.50, r_scale=0.72, fast_bloom=True),
+    "balanced": dict(petal=18000, heart=2400, frost=220, field=((16, 24000), (60, 7500), (260, 2000)),
+                     msaa=2, gem_aa=2, gem_bounces=6, bud_hi=32, bud_lo=14, m_sky=84, m_ref=40, snow=3200,
+                     gain=1.40, haze=34000, mirror_near=40, ps=3.6, bg_scale=1.0, r_scale=1.0, fast_bloom=False),
+    "ultra": dict(petal=50000, heart=6000, frost=420, field=((16, 90000), (60, 26000), (260, 6500)),
+                  msaa=8, gem_aa=4, gem_bounces=6, bud_hi=56, bud_lo=22, m_sky=150, m_ref=66, snow=5200,
+                  gain=1.0, haze=60000, mirror_near=999, ps=5.0, bg_scale=1.0, r_scale=1.0, fast_bloom=False),
+}
+Q = PRESETS["nvidia60"]
 
 # every time below is in seconds
 T_HIT = .36                                     # the crystal touches the ice
 OPEN0, OPEN1 = .60, 1.55                        # its shards tilt outward and become petals
-BEATS = tuple(T_HIT + (4 + 2 * k) * BEAT for k in range(3))   # 4.00 field, 5.81 sky, 7.63 cabin
+BEATS = tuple(T_HIT + (4 + 2 * k) * BEAT for k in range(3)) + (12.8, 17.8)   # field, sky, cabin, 2 night pulses
 T_LIGHT = BEATS[2] + .92                        # the window turns on
-T_FREE = 9.85                                   # the main flower starts to dissolve
-T_GATHER = 12.0                                 # its grains fly back
-SOLID0, SOLID1 = 14.15, 15.2                    # the grains turn into clear ice
-T_WHOLE = 15.1
+T_FREE = 9.85 + HOLD                            # the main flower starts to dissolve
+T_GATHER = 12.0 + HOLD                          # its grains fly back
+SOLID0, SOLID1 = 14.15 + HOLD, 15.2 + HOLD      # the grains turn into clear ice
+T_WHOLE = 15.1 + HOLD
 T_DROP = T_END - .45                            # the crystal falls again
-FIELD_END = 16.0
+FIELD_END = 16.0 + HOLD
 
-TAN, SHIFT = .485, .100                          # field of view, and how far the picture is moved up
+TAN, SHIFT = .485, .040                          # field of view, and how far the picture is moved up
 HEART = np.array([0, .24, 0])
 
 # crystal
@@ -55,9 +76,9 @@ SHARDS = ((.55, -.22, 25, .74, .078), (1.75, -.12, 17, .62, .062), (2.75, -.26, 
           (3.85, -.18, 21, .68, .072), (4.75, -.28, 40, .36, .052), (5.55, -.10, 15, .52, .054),
           (.05, -.30, 46, .30, .044))
 
-PETAL_GRAINS, HEART_GRAINS, FROST_GRAINS = 50000, 6000, 420
-FIELD = ((16, 90000), (60, 26000), (260, 6500))   # flowers, grains per flower: near, middle, far
-SNOW, SNOW_TOP = 5200, 8.
+PETAL_GRAINS, HEART_GRAINS, FROST_GRAINS = Q["petal"], Q["heart"], Q["frost"]
+FIELD = Q["field"]   # flowers, grains per flower: near, middle, far
+SNOW, SNOW_TOP = Q["snow"], 8.
 MAX_SPRITES = 6000
 
 
@@ -101,7 +122,7 @@ def frost(t, hit, speed=3.5, lag=.55):
     if t < hit:
         return 0.
     grow = 1 - math.exp(-(t - hit) / lag)
-    heal = 1 - ease(10.3, 11.9, t)
+    heal = 1 - ease(10.3 + HOLD, 11.9 + HOLD, t)
     return speed * grow * heal
 
 
@@ -498,7 +519,7 @@ def make_frost(g, segments):
         spread = np.where(g.random(n) < .75, .0028, .013)[:, None]
         out.append(np.column_stack([s[:2] + (s[2:4] - s[:2]) * f[:, None] + g.normal(0, 1, (n, 2)) * spread,
                                     s[4] + f * size, np.full(n, s[5]), g.random((n, 2))]))
-    n = 60000
+    n = Q["haze"]
     r, f = 1.9 * g.random(n) ** .75, g.uniform(0, 2 * np.pi, n)
     out.append(np.column_stack([r * np.cos(f), r * np.sin(f), r * 1.05 + .1, np.full(n, 9.), g.random((n, 2))]))
     return np.concatenate(out).astype("f4")
@@ -520,7 +541,7 @@ def make_field():
     P = np.array(sorted(P, key=lambda q: math.hypot(q[0], q[1] - 5)))
     R = np.hypot(P[:, 0], P[:, 1])
     born = wave(R, BEATS[0] + .12) + g.uniform(0, .12, len(P))
-    free = 9.35 + .75 * (1 - R / R.max()) + g.uniform(0, .25, len(P))
+    free = 9.35 + HOLD + .75 * (1 - R / R.max()) + g.uniform(0, .25, len(P))
     return np.column_stack([P, born, free, g.random(len(P)), np.zeros(len(P))]).astype("f4"), order
 
 
@@ -564,7 +585,7 @@ class Flakes:
         self.drift = (self.p - (0, .15, 0)) * .045 + g.normal(0, .008, (n, 3)) + (0, .025, 0)
         _, _, k = on_mesh(g, C, n)
         order = np.where(hot, 0, C[k, 7])           # the crystal closes facet by facet
-        self.land = 13.45 + (T_WHOLE - 13.45) * order - .30 * g.random(n)
+        self.land = 13.45 + HOLD + (T_WHOLE - (13.45 + HOLD)) * order - .30 * g.random(n)
         self.start = np.maximum(T_GATHER + .5 * g.random(n) * (order > 0), self.land - g.uniform(1.1, 1.6, n))
         on_mesh(g, C, 14)                           # these two as well
         g.normal(0, .22, (14, 3))
@@ -632,7 +653,7 @@ layout(std430, binding = 4) buffer B4 {
     vec4 F[];
 };
 uniform int MODE, BASE;
-uniform float RING, WGT, SOL, OPN;
+uniform float RING, WGT, SOL, OPN, GAIN, PSIZE, TFREE, TGATHER;
 uniform vec4 PL[@NP@];
 // is the grain behind the crystal body, seen from the camera
 float hidden(vec3 p) {
@@ -680,7 +701,7 @@ void main() {
         ice *= (ax>.215 || fr ? 1.-smoothstep(0., .18, OPN) : 1.)*mix(1., st, smoothstep(0., .35, OPN))
             *(1.-smoothstep(.35, 1., OPN));
     }
-    float PS = 5.;
+    float PS = PSIZE;
     vec3 P = g, C = ice;
     if (MODE == 0 && hot && T>.62) {
         gl_Position = vec4(9.);
@@ -703,7 +724,7 @@ void main() {
             }
             x = min(x, 1.);
             gw = 2.25*x*(1.6-.6*x);
-            TT = T-f1.y+9.85;
+            TT = T-f1.y+TFREE;
             hp = vec3(0, .24, 0);
             ba = 0.;
             hi = .95;
@@ -771,7 +792,7 @@ void main() {
                 C *= (1.15+.55*exp(-age/.35))*(1.-smoothstep(life-1.3, life, age));
                 float big = step(.62, fract(b.z*13.7+b.w*5.1)), lo = min(age/.8, 1.);
                 C *= mix(1., big*1.55, lo);
-                PS = mix(5., 8.5, lo*big);
+                PS = mix(PSIZE, PSIZE*1.55, lo*big);
             }
             float zz = dot(P-EYE, CW_);
             if (zz<.8) {
@@ -783,7 +804,7 @@ void main() {
             C *= wt*exp(-max(zz-7., 0.)/20.)*smoothstep(.8, 3.2, zz);
             if (!hot) C = mix(C, shine(C/max(wt, 1e-3), N, P, solid)*wt, .8*step(zz, 14.));
         } else {
-            C *= pow(WGT, 1.6);
+            C *= pow(WGT, 1.6)*GAIN;
             if (!hot) C = shine(C, N, P, solid);
         }
         if (MODE == 1 && early && hot) {
@@ -792,7 +813,7 @@ void main() {
             C = mix(ice*(1.15+.35*sin(T*5.)), C, k);
         }
         // gathering: around the axis, layer by layer, to its place on the crystal
-        float t1 = mix(13.3, 14.95, rk)-.25*b.z, t0 = max(12.0+.45*b.w, t1-1.35-.35*b.w),
+        float t1 = mix(TGATHER+1.3, TGATHER+2.95, rk)-.25*b.z, t0 = max(TGATHER+.45*b.w, t1-1.35-.35*b.w),
             x = clamp((T-t0)/(t1-t0), 0., 1.);
         if (MODE == 1 && x>0.) {
             float k = x*x*x*(x*(6.*x-15.)+10.);
@@ -800,7 +821,14 @@ void main() {
             float ra = length(A.xz), rb = length(G.xz), fa = atan(A.z, A.x), fb = atan(G.z, G.x);
             float f = fa+(mod(fb-fa+PI, 2.*PI)-PI)*k+1.1*sin(PI*k), R = mix(ra, rb, k);
             P = vec3(CC.x+R*cos(f), mix(q.y, g.y, k), CC.z+R*sin(f));
-            if (x >= 1.) P = g;
+            if (x >= 1.) {
+                if (!hot && sd > .95 && MIR == 0. && hidden(c.xyz) > .95) {
+                    gl_Position = vec4(9.);
+                    gl_PointSize = 0.;
+                    return;
+                }
+                P = g;
+            }
             C = mix(C, ice, smoothstep(.72, 1., x))*(1.+.9*exp(-pow((x-1.)/.05, 2.))*step(x, .9999));
         }
     }
@@ -816,7 +844,19 @@ void main() {
     }
     vec3 d = P-EYE;
     float z = dot(d, CW_);
-    gl_Position = vec4(dot(d, CU)/z/(ASP*TF), dot(d, CV)/z/TF+SHY, 0, 1);
+    float x = dot(d, CU)/(ASP*TF);
+    if (z < .35 || abs(x) > z*1.12) {
+        gl_Position = vec4(9.);
+        gl_PointSize = 0.;
+        return;
+    }
+    gl_Position = vec4(x/z, dot(d, CV)/z/TF+SHY, 0, 1);
+    if (MODE == 0 && !hot && sd > .95 && MIR == 0. && hidden(c.xyz) > .95) {
+        gl_Position = vec4(9.);
+        gl_PointSize = 0.;
+        return;
+    }
+    if (MODE == 0) C *= GAIN;
     gl_PointSize = PS;
     col = C;
 }
@@ -826,8 +866,8 @@ GRAIN_FS = '''#version 430
 in vec3 col;
 out vec4 o;
 void main() {
-    vec2 p = (gl_PointCoord-.5)*5.;
-    o = vec4(col*exp(-dot(p, p)/1.1)*.29, 1.);
+    vec2 p = (gl_PointCoord-.5)*3.4;
+    o = vec4(col*exp(-dot(p, p)*.95)*.46, 1.);
 }
 '''
 
@@ -858,11 +898,12 @@ void main() {
 SPRITE_VS = '''#version 430
 in vec4 a;
 in vec4 b;
+uniform vec2 RES;
 out vec3 col;
 flat out vec2 k;
 void main() {
-    gl_Position = vec4(a.x/540.-1., 1.-a.y/960., 0, 1);
-    gl_PointSize = max(a.z, 5.)+2.;
+    gl_Position = vec4(a.x/(RES.x*.5)-1., 1.-a.y/(RES.y*.5), 0, 1);
+    gl_PointSize = a.z < 9. ? max(a.z, 2.5)+1. : a.z+2.;
     k = vec2(a.w, a.z);
     col = b.rgb*(b.a);
 }
@@ -877,7 +918,8 @@ float ln(vec2 p, vec2 a, vec2 b) {
     return length(p-a-d*clamp(dot(p-a, d)/dot(d, d), 0., 1.));
 }
 void main() {
-    vec2 p = (gl_PointCoord-.5)*(max(k.y, 5.)+2.);
+    float sz = k.y < 9. ? max(k.y, 2.5)+1. : k.y+2.;
+    vec2 p = (gl_PointCoord-.5)*sz;
     if (k.y<9.) {
         float r = max(k.y*.28, .9);
         o = vec4(col*exp(-dot(p, p)/(r*r)), 1);
@@ -1010,13 +1052,16 @@ void main() {
         -(.72*s+.55*near);
     float fw = max(fwidth(left), 1e-4);
     if (left<0.) discard;
-    float age = inf.y-(1.-s)*.6-.10*sin(s*17.+pt*2.1)*cos(su.y*5.+pt), n1 = vn(vec2(s*26., su.y*9.)+pt*7.),
-        n2 = vn(vec2(s*70., su.y*26.)+pt*3.), n3 = vn(vec2(s*190., su.y*70.)+pt*5.);
+    float dist = length(P-EYE);
+    float age = inf.y-(1.-s)*.6-.10*sin(s*17.+pt*2.1)*cos(su.y*5.+pt);
+    float n1 = dist<18. ? vn(vec2(s*26., su.y*9.)+pt*7.) : .5;
+    float n2 = dist<14. ? vn(vec2(s*70., su.y*26.)+pt*3.) : .5;
+    float n3 = dist<12. ? vn(vec2(s*190., su.y*70.)+pt*5.) : .5;
     // the petal dissolves from the tip to the base
     float keep = 1.-smoothstep(-.02, .26, age+.22*(n2-.5));
     if (keep <= 0.) discard;
     vec3 Nn = normalize(mix(normalize(Nf+1e-6), normalize(N+Nf*1e-3+1e-6), .70)
-        +.10*(vec3(n1, n2, vn(vec2(s*40., su.y*60.)+pt))-.5));
+        +(dist<14. ? .10*(vec3(n1, n2, vn(vec2(s*40., su.y*60.)+pt))-.5) : vec3(0)));
     if (dot(Nn, V)<0.) Nn = normalize(Nn-1.02*dot(Nn, V)*V);
     float cs = clamp(dot(Nn, V), 0., 1.), Fr = .03+.97*pow(1.-cs, 5.);
     vec3 R = reflect(-V, Nn), c;
@@ -1039,16 +1084,18 @@ void main() {
         // light of the heart passing through the ice
         vec3 heart = (vec3(1.40, .52, .17)*exp(-r*r/.052)+vec3(.50, .26, .36)*.24*exp(-r*r/.17)
             +vec3(.045, .21, .46)*.95*exp(-r*r/.60))*inf.w;
-        float str = .65+.7*vn(vec2(s*3.+pt, su.y*34.)), th = .35+.65*smoothstep(0., .5, ed);
+        float str = dist<16. ? .65+.7*vn(vec2(s*3.+pt, su.y*34.)) : 1., th = .35+.65*smoothstep(0., .5, ed);
         vec3 body = vec3(.012, .085, .205)*(.6+1.2*bk)*th*str+heart*(.42+.5*str)*th+vec3(.02, .10, .22)
             *pow(1.-cs, 2.);
         vec3 frost = vec3(.74, .88, 1.)*li*(.72+.5*n3)+heart*.42;
         c = mix(body, frost, fr)+Fr*env(R)*(1.-.75*fr)*1.4+sp*(1.-.85*fr)*vec3(.8, .95, 1.1);
         c += vec3(.55, .85, 1.1)*(.42*exp(-ed/.020)+.16*exp(-max(1.-s, 0.)/.02))*(.35+li.b);
         // glitter
-        float gl = h2(floor(vec2(s*150., su.y*60.))+pt*13.);
-        c += step(.985, gl)*fr*vec3(.8, .95, 1.1)*.55*pow(max(sin(gl*900.+dot(V, vec3(9., 7., 11.))*2.), 0.),
-            6.);
+        if (dist<14.) {
+            float gl = h2(floor(vec2(s*150., su.y*60.))+pt*13.);
+            c += step(.985, gl)*fr*vec3(.8, .95, 1.1)*.55*pow(max(sin(gl*900.+dot(V, vec3(9., 7., 11.))*2.), 0.),
+                6.);
+        }
         a = clamp(.40+.54*fr+.35*Fr+.12*th, 0., .97);
     }
     float sh = BA*exp(-pow((r-PH*1.55)/.14, 2.));
@@ -1059,7 +1106,7 @@ void main() {
         float R0 = length(P.xz), d = hero ? PH*1.55-r : (lit.w+.35-r*1.1)*.30;
         float go = (d>0. ? exp(-d/.30) : exp(-d*d/.0050))*(hero ? BA*(T>5. ? 1.9 : 1.) : 1.7*smoothstep(15., 6.,
             R0)*(T>7.6 ? .65 : 1.));
-        if (go>.004) {
+        if (go>.004 && dist<16.) {
             float y = su.y+.085*(vn(vec2(s*7., pt*5.+floor(su.y*1.8+9.)))-.5)*smoothstep(0., .3, s), v = abs(y),
                 w = max(fwidth(su.y), 1e-4), ws = max(fwidth(s), 1e-4);
             float m = min(v, abs(v-.55)), side = abs(fract((s-.20*abs(v-.275))*8.+pt*.37)-.5)/8.,
@@ -1083,7 +1130,7 @@ void main() {
     c += vec3(.5, .85, 1.2)*.9*smoothstep(.05, .20, age+.22*(n2-.5))*keep;
     if (P.y<-.02) discard;
     float m = MIR>0. ? MIR*exp(-P.y*.75) : 1.;
-    float dist = length(P-EYE), fg = 1.-exp(-max(dist-8., 0.)/26.);
+    float fg = 1.-exp(-max(dist-8., 0.)/26.);
     c = c*lit.rgb*.62;
     c = mix(c, vec3(.004, .016, .032)*(LOW+A), fg*.75);
     a *= keep*m*smoothstep(0., 1.5*fw, left);
@@ -1106,6 +1153,7 @@ in vec2 uv;
 uniform vec3 EYE, CW_, CU, CV, CC;
 uniform mat3 CR;
 uniform float ASP, TF, SHY, HI, SOL, MK, SA;
+uniform vec2 RES;
 uniform vec4 PL[@NP@];
 out vec4 o;
 @NOISE@
@@ -1199,15 +1247,17 @@ vec3 face(vec3 p, int id) {
 // follow the ray inside: collect the bud, a thin iridescent crack and bright edges
 vec3 inside(vec3 p, vec3 d, float ior, float jt) {
     vec3 c = vec3(0), T = vec3(1);
-    for (int b = 0; b<6; b++) {
+    for (int b = 0; b<@GEM_BOUNCES@; b++) {
         float t;
         int id;
         leave(p, d, t, id);
-        int M = b<2 ? 56 : 22;
+        int M = b<2 ? @BUD_HI@ : @BUD_LO@;
         float st = t/float(M);
-        for (int i = 0; i<M; i++) {
-            vec3 q = p+d*(float(i)+jt)*st;
-            c += T*bud(q)*st*10.*HI;
+        if (b < 2 || @GEM_BOUNCES@ > 4) {
+            for (int i = 0; i<M; i++) {
+                vec3 q = p+d*(float(i)+jt)*st;
+                c += T*bud(q)*st*10.*HI;
+            }
         }
         vec3 fn = normalize(vec3(.62, .42, -.55));
         float s = dot(fn, d), u = (.075-dot(fn, p))/s;
@@ -1234,16 +1284,24 @@ vec3 inside(vec3 p, vec3 d, float ior, float jt) {
     }
     return c;
 }
-// three rays with slightly different refraction split red, green and blue
+// chromatic dispersion: full 3-ray split in ultra, crisp single-ray + prism rim in fast modes
 vec3 surf(vec3 a, vec3 d, float t, int id, float jt) {
     vec3 p = a+d*t, n = pl(id).xyz, wd = face(p, id), n0 = n;
     n = normalize(n+.018*(vec3(vn(wd.xy*22.+wd.z), vn(wd.xy*22.+wd.z+7.), vn(wd.xy*22.+wd.z+13.))-.5));
     float F = fres(-dot(d, n), 1.31), e = edge(p, id);
     vec3 q = p-n0*1e-5, c;
     if (BS<0) {
-        vec3 g = inside(q, refract(d, n, 1./1.33), 1.33, jt);
-        c = vec3(inside(q, refract(d, n, 1./1.30), 1.30, jt).r, g.g, inside(q, refract(d, n, 1./1.37), 1.37,
-            jt).b);
+        if (@FULL_DISP@ == 1) {
+            vec3 g = inside(q, refract(d, n, 1./1.33), 1.33, jt);
+            c = vec3(inside(q, refract(d, n, 1./1.30), 1.30, jt).r, g.g, inside(q, refract(d, n, 1./1.37), 1.37,
+                jt).b);
+        } else {
+            vec3 g = inside(q, refract(d, n, 1./1.33), 1.33, jt);
+            vec3 er = env(CR*refract(d, n, 1./1.30));
+            vec3 eb = env(CR*refract(d, n, 1./1.37));
+            float rim = exp(-e/.022);
+            c = g + vec3(er.r - g.r*.15, 0., eb.b - g.b*.15) * (.22 + .55*rim) * (1.-F);
+        }
     } else c = inside(q, refract(d, n, 1./1.33), 1.33, jt)+vec3(1.3, .55, .22)*.16*HI
         *exp(-dot(p-vec3(0, -.1, 0), p-vec3(0, -.1, 0))/.045);
     c = c*(1.-F)+env(CR*reflect(d, n))*F*2.2;
@@ -1296,9 +1354,10 @@ vec4 shade(vec3 ro, vec3 rd, float jt) {
 }
 void main() {
     vec4 s = vec4(0);
-    vec2 px = 2./vec2(1080., 1920.);
-    for (int i = 0; i<4; i++) {
-        vec2 j = (vec2(i == 0 ? .125 : i == 1 ? -.375 : i == 2 ? .375 : -.125, i == 0 ? .375 : i == 1
+    vec2 px = 2./RES;
+    const int SAMPLES = @GEM_AA@;
+    for (int i = 0; i<SAMPLES; i++) {
+        vec2 j = SAMPLES == 1 ? vec2(0) : (vec2(i == 0 ? .125 : i == 1 ? -.375 : i == 2 ? .375 : -.125, i == 0 ? .375 : i == 1
             ? .125 : i == 2 ? -.125 : -.375))*px;
         vec2 p = uv*2.-1.+j;
         vec3 d = normalize(CW_+CU*p.x*ASP*TF+CV*(p.y-SHY)*TF);
@@ -1312,7 +1371,7 @@ void main() {
         }
         s += min(h, vec4(2.2));
     }
-    o = s*.25*vec4(vec3(.50), 1.);
+    o = s/float(SAMPLES)*vec4(vec3(.50), 1.);
 }
 '''.replace("@NOISE@", NOISE).replace("@NP@", str(NP)).replace("@NS@", str(len(SHARDS)))
 
@@ -1320,27 +1379,78 @@ void main() {
 WORLD = '''#version 430
 in vec2 uv;
 uniform vec3 EYE, CW_, CU, CV, CC;
-uniform float ASP, TF, SHY, A, LP, RING, RA, LOW, T, WARM, GLOW;
+uniform float ASP, TF, SHY, A, LP, RING, RA, LOW, T, WARM, GLOW, BA;
+uniform vec2 RES;
+uniform sampler2D HGT_TEX, VOR_TEX;
 out vec4 o;
 @NOISE@
-// curtains with a sharp lower edge; LP makes one full turn per loop
+// curtains with a sharp lower edge and subtle magenta fringe; LP makes one full turn per loop
 vec3 aurora(vec3 d) {
     vec3 s = vec3(0);
     float az = atan(d.x, -d.z), y = d.y;
     vec2 q = vec2(cos(LP), sin(LP));
+    float pulse = 1. + .22 * BA;
     for (int i = 0; i<3; i++) {
         float n = float(i), a = az*(1.+.25*n)+n*1.7;
         float b = .125+.045*n+(.034+.01*n)*sin(a*5.2+q.x*.55+n*2.)+.016*sin(a*12.5-q.y*.8+n)+(.10-.12*n)*az;
         float bend = a+.045*sin(a*17.+y*9.+q.y*.7)+.10*(y-b)*sin(n*2.+1.);
-        float ray = .22+.55*pow(vn(vec2(bend*34.+q.x*.8, n*7.+q.y*.8)), 1.5)
-            +.75*pow(vn(vec2(bend*95.+q.y*1.2, n*5.+q.x*.9)), 2.5);
-        float big = .25+1.1*vn(vec2(a*4.+q.x*.5, n*9.+q.y*.5)), u = y-b, h = (.058+.030*n)
+        float ray = .24+.58*pow(vn(vec2(bend*34.+q.x*.8, n*7.+q.y*.8)), 1.5)
+            +.82*pow(vn(vec2(bend*95.+q.y*1.2, n*5.+q.x*.9)), 2.5);
+        float big = .28+1.15*vn(vec2(a*4.+q.x*.5, n*9.+q.y*.5)), u = y-b, h = (.062+.034*n)
             *(.6+.8*vn(vec2(bend*20., n+q.x*.5)));
         float e = smoothstep(-.012, .012, u)*exp(-max(u, 0.)/h);
-        vec3 c = mix(vec3(.10, 1.0, .72), mix(vec3(.10, .55, 1.0), vec3(.62, .22, 1.0),
-            smoothstep(.06, .16, u)), smoothstep(.015, .075, u));
-        c += vec3(.55, .10, .40)*exp(-pow((u-.002)/.010, 2.))*.35;
-        s += c*ray*big*e*(1.-.27*n);
+        vec3 c = mix(vec3(.08, 1.05, .74), mix(vec3(.12, .52, 1.05), vec3(.72, .22, 1.08),
+            smoothstep(.055, .155, u)), smoothstep(.014, .072, u));
+        c += vec3(.85, .16, .58)*exp(-pow((u-.003)/.011, 2.))*.48;
+        s += c*ray*big*e*(1.-.26*n);
+    }
+    return s * pulse;
+}
+const vec3 MOON_DIR = normalize(vec3(.34, .195, -.92));
+// luminous crescent moon + soft atmospheric halo
+vec3 moon_sky(vec3 d, float st) {
+    float md = dot(d, MOON_DIR);
+    float halo = exp(-(1.-md)*28.)*.14 + exp(-(1.-md)*120.)*.20;
+    vec3 c = vec3(.34, .52, .88) * halo * LOW;
+    if (st > .5 && md > .996) {
+        vec3 mu = normalize(cross(vec3(0, 1, 0), MOON_DIR));
+        vec3 mv = cross(MOON_DIR, mu);
+        vec2 mp = vec2(dot(d, mu), dot(d, mv)) / .034;
+        float r2 = dot(mp, mp);
+        if (r2 < 1.0) {
+            float z = sqrt(1. - r2);
+            // crisp crescent lit from upper-left with delicate earthshine on the shadow side
+            vec2 sp = mp - vec2(-.50, .18);
+            float lit = smoothstep(.78, .66, length(sp));
+            float rim = smoothstep(1.0, .93, sqrt(r2));
+            float maria = .82 + .18 * vn(mp * 3.8 + 2.1);
+            vec3 face = mix(vec3(.02, .035, .075), vec3(.95, 1.04, 1.22) * maria, lit * (.55 + .45 * z));
+            c += face * rim * LOW;
+        }
+    }
+    return c;
+}
+// three choreographed shooting stars across the enchanted night sky
+vec3 meteors(vec3 d) {
+    vec3 s = vec3(0);
+    float az = atan(d.x, -d.z);
+    for (int k = 0; k < 3; k++) {
+        float t0 = k == 0 ? 10.6 : k == 1 ? 15.8 : 20.4;
+        float u = (T - t0) / 1.45;
+        if (u < 0. || u > 1.) continue;
+        vec2 start = k == 0 ? vec2(-.55, .36) : k == 1 ? vec2(.52, .32) : vec2(-.18, .41);
+        vec2 vel = k == 0 ? vec2(.38, -.16) : k == 1 ? vec2(-.44, -.15) : vec2(.30, -.13);
+        vec2 head = start + vel * u;
+        vec2 tail = head - vel * .24 * min(u * 4., 1.);
+        vec2 p = vec2(az, d.y);
+        vec2 ab = tail - head;
+        float proj = clamp(dot(p - head, ab) / max(dot(ab, ab), 1e-6), 0., 1.);
+        float dist = length(p - (head + ab * proj));
+        float env = sin(3.14159 * u);
+        float core = exp(-dist * dist / (proj < .08 ? .000009 : .000005)) * pow(1. - proj, 1.9);
+        float glow = exp(-dist * dist / .00018) * pow(1. - proj, 2.2) * .35;
+        vec3 col = mix(vec3(1.4, 1.35, 1.25), vec3(.38, .82, 1.35), proj);
+        s += col * (core * 2.2 + glow) * env * LOW;
     }
     return s;
 }
@@ -1360,16 +1470,16 @@ float ridge(vec2 p, int oc) {
     return s;
 }
 float hgt(vec2 p, int oc) {
-    float R = length(p);
-    return 21.*pow(ridge(p*.021+vec2(5.3, 1.7), oc), 1.7)*smoothstep(56., 112., R)
-        *(1.-.35*smoothstep(150., 210., R));
+    return texture(HGT_TEX, p / 560. + .5).r;
 }
 // stars and milky way
 vec3 night(vec3 d, float st) {
     float az = atan(d.x, -d.z);
     vec3 c = mix(vec3(.0026, .0075, .021), vec3(.0008, .0018, .0075), smoothstep(0., .45, d.y))*LOW;
     vec3 au = aurora(d);
-    c += au*sqrt(au)*A*.24;
+    c += au*sqrt(au)*A*.26;
+    c += moon_sky(d, st);
+    c += meteors(d);
     float mw = (d.y-.20)*.8-az*.62+.05*sin(az*9.);
     float band = exp(-mw*mw/.012)*(.35+.9*vn(vec2(az*22., d.y*22.))*vn(vec2(az*61., d.y*61.)+4.)*2.);
     c += vec3(.030, .036, .070)*band*.42*LOW*st;
@@ -1398,7 +1508,7 @@ vec3 land(vec3 ro, vec3 d, float st, int oc) {
     if (d.y<.20 && LOW>.36) {
         float t = 54., dt = st>.5 ? .75 : 2., pt = t;
         bool hit = false;
-        for (int i = 0; i<(st>.5 ? 150 : 66); i++) {
+        for (int i = 0; i<(st>.5 ? @M_SKY@ : @M_REF@); i++) {
             vec3 p = ro+d*t;
             if (p.y<hgt(p.xz, oc)) {
                 hit = true;
@@ -1431,30 +1541,39 @@ vec3 land(vec3 ro, vec3 d, float st, int oc) {
             c = mix(m, vec3(.0022, .0080, .0165)*(LOW+.9*A), fog*.66);
         }
     }
-    // shore and pine trees
+    // shore and pine trees (skip entirely for upper sky pixels)
     float bank = sh+.0045+.0030*vn(vec2(az*24., 3.))*(.3+.7*away(az));
     if (d.y<bank) c = vec3(.016, .032, .062)*(LOW+.9*A)*(.45+.65*vn(vec2(az*60., d.y*900.)));
-    for (int k = 0; k<3; k++) {
-        float fr = k == 0 ? 120. : k == 1 ? 86. : 62., hh = (k == 0 ? .021 : k == 1 ? .029 : .040)
-            *(.40+.95*vn(vec2(az*(9.+3.*float(k)), float(k)*5.)));
-        if (k == 2) hh *= smoothstep(.05, .11, abs(az-CABIN));
-        vec3 tc = mix(vec3(.0030, .0085, .0165), vec3(.0008, .0022, .0055), float(k)*.5)*(LOW+.8*A);
-        float x = az*fr, i0 = floor(x);
-        for (int q = -1; q<2; q++) {
-            float id = i0+float(q), r = h2(vec2(id, float(k)*7.+2.));
-            if (vn(vec2(id/fr*(13.+4.*float(k)), float(k)*9.+2.))+.22*(h2(vec2(id, 31.))-.5)<(k == 0
-                ? .36 : k == 1 ? .46 : .52)) continue;
-            float H = hh*(.42+.95*r), cx = (id+.5+.5*(h2(vec2(id, 9.+float(k)))-.5))/fr;
-            float y = (d.y-sh-.002-.0012*float(2-k))/H, dx = abs(az-cx)/H;
-            if (y<0. || y>1. || H<.006) continue;
-            float sw = fract(y*6.5+r), w = (1.-y)*.30*(.55+.60*(1.-sw))+.012, a = smoothstep(w, w-.055, dx);
-            vec3 b = tc+vec3(.030, .060, .105)*(LOW*.35+.65*A)*smoothstep(.55, .0, sw)*smoothstep(-.1, .4,
-                (cx-az)/H/w+.35)*.55;
-            c = mix(c, b, a);
+    if (d.y < sh + .055) {
+        for (int k = 0; k<3; k++) {
+            float fr = k == 0 ? 120. : k == 1 ? 86. : 62., hh = (k == 0 ? .021 : k == 1 ? .029 : .040)
+                *(.40+.95*vn(vec2(az*(9.+3.*float(k)), float(k)*5.)));
+            if (k == 2) hh *= smoothstep(.05, .11, abs(az-CABIN));
+            vec3 tc = mix(vec3(.0030, .0085, .0165), vec3(.0008, .0022, .0055), float(k)*.5)*(LOW+.8*A);
+            float x = az*fr, i0 = floor(x);
+            for (int q = -1; q<2; q++) {
+                float id = i0+float(q), r = h2(vec2(id, float(k)*7.+2.));
+                if (vn(vec2(id/fr*(13.+4.*float(k)), float(k)*9.+2.))+.22*(h2(vec2(id, 31.))-.5)<(k == 0
+                    ? .36 : k == 1 ? .46 : .52)) continue;
+                float H = hh*(.42+.95*r), cx = (id+.5+.5*(h2(vec2(id, 9.+float(k)))-.5))/fr;
+                float y = (d.y-sh-.002-.0012*float(2-k))/H, dx = abs(az-cx)/H;
+                if (y<0. || y>1. || H<.006) continue;
+                float sw = fract(y*6.5+r), w = (1.-y)*.30*(.55+.60*(1.-sw))+.012, a = smoothstep(w, w-.055, dx);
+                vec3 b = tc+vec3(.030, .060, .105)*(LOW*.35+.65*A)*smoothstep(.55, .0, sw)*smoothstep(-.1, .4,
+                    (cx-az)/H/w+.35)*.55;
+                c = mix(c, b, a);
+            }
         }
     }
-    {
-        // cabin with one warm window
+    // ethereal drifting mist along the snowy shoreline & mountain valleys
+    if (d.y > sh - .005 && d.y < sh + .075 && LOW > .35) {
+        float my = (d.y - sh) / .055;
+        float m1 = vn(vec2(az * 7. + T * .035, d.y * 42.)) * vn(vec2(az * 15. - T * .022, 2.3));
+        float mist = smoothstep(.18, .68, m1) * exp(-my * my * 2.2) * (LOW * .45 + .55 * A);
+        c += mix(vec3(.028, .052, .095), vec3(.032, .095, .090), A) * mist * .68;
+    }
+    if (abs(az-CABIN) < .055 && d.y < sh + .14 && d.y > sh - .02) {
+        // cabin with one warm window and gentle curling chimney smoke
         vec2 q = vec2(az-CABIN, d.y-sh-.0035)/.0125;
         float aw = .10;
         float wall = smoothstep(aw, -aw, max(abs(q.x)-1., max(q.y-.95, -q.y)));
@@ -1465,31 +1584,26 @@ vec3 land(vec3 ro, vec3 d, float st, int oc) {
         c = mix(c, mix(vec3(.004, .006, .012), vec3(.050, .085, .130)*(.4+.6*A), sn)*LOW, roof);
         vec2 w = abs(q-vec2(.28, .45));
         float win = smoothstep(aw, -aw, max(w.x-.27, w.y-.24));
-        c += WARM*(vec3(1.7, .78, .24)*win*.85+vec3(1.4, .55, .15)*.050
-            *exp(-dot(q-vec2(.28, .3), q-vec2(.28, .3))/3.2));
+        c += WARM*(vec3(1.7, .78, .24)*win*.85+vec3(1.4, .55, .15)*.060
+            *exp(-dot(q-vec2(.28, .3), q-vec2(.28, .3))/3.4));
+        // chimney & rising smoke plume
+        float chim = smoothstep(aw, -aw, max(abs(q.x+.58)-.14, max(q.y-2.05, 1.35-q.y)));
+        c = mix(c, vec3(.012, .011, .016)*LOW, chim);
+        float sy = q.y - 2.02;
+        if (sy > 0. && sy < 8.5 && WARM > .01) {
+            float sway = sin(sy * .95 - T * 1.15) * .28 + sy * .18;
+            float sx = q.x + .58 - sway;
+            float w_s = .18 + sy * .21;
+            float puff = vn(vec2(sx * 1.4, sy * 1.1 - T * .75));
+            float sm = exp(-sx * sx / (w_s * w_s)) * exp(-sy * .28) * (.45 + .8 * puff) * smoothstep(0., .45, sy);
+            vec3 sc = mix(vec3(.24, .18, .14), vec3(.14, .22, .34), clamp(sy / 4., 0., 1.));
+            c += sc * sm * WARM * .28;
+        }
     }
     return c;
 }
-// distance to the nearest cell border, for hairline cracks
 vec2 vor(vec2 p) {
-    vec2 n = floor(p), f = fract(p), mg, mr;
-    float md = 9., id = 0.;
-    for (int j = -1; j<2; j++) for (int i = -1;i<2;i++) {
-        vec2 g = vec2(i, j), v = g+vec2(h2(n+g), h2(n+g+17.))-f;
-        float d = dot(v, v);
-        if (d<md) {
-            md = d;
-            mr = v;
-            mg = g;
-            id = h2(n+g+5.);
-        }
-    }
-    md = 9.;
-    for (int j = -2; j<3; j++) for (int i = -2;i<3;i++) {
-        vec2 g = mg+vec2(i, j), v = g+vec2(h2(n+g), h2(n+g+17.))-f;
-        if (dot(mr-v, mr-v)>1e-5) md = min(md, dot(.5*(mr+v), normalize(v-mr)));
-    }
-    return vec2(md, id);
+    return vec2(texture(VOR_TEX, p / 8.).r, 0.);
 }
 void main() {
     vec2 p = uv*2.-1.;
@@ -1509,7 +1623,7 @@ void main() {
     // inside the ice: cracks at two depths and frozen bubbles
     vec3 lit = vec3(.030, .095, .19)*(.10+.9*exp(-R*R*.30))+vec3(.012, .070, .072)*A+vec3(.05, .17, .34)*RA
         *exp(-pow((R-RING)/.9, 2.));
-    float px = t*TF/960./max(-d.y, .10);
+    float px = t*TF/(RES.y*.5)/max(-d.y, .10);
     vec2 dp = d.xz/-d.y, wv = vec2(vn(g*7.), vn(g*7.+4.))*.045+vec2(vn(g*21.), vn(g*21.+4.))*.012;
     vec2 v1 = vor(g*.55+wv), v2 = vor((g+dp*.10)*1.5+wv*1.5+7.);
     float w1 = .0035+px*.42, w2 = .004+px*1.1, on = smoothstep(.30, .62, vn(g*.9+3.));
@@ -1536,7 +1650,61 @@ void main() {
     float hh = max(CC.y, .0)+.22;
     vec2 cg = g-CC.xz;
     c += GLOW*(lit*cr*.8+vec3(1., .45, .18)*cr*.022)*hh*hh/(dot(cg, cg)*1.4+hh*hh)/(.6+hh);
+    // glittering moonlight path rippling across the cracked lake ice
+    float mp = pow(max(dot(normalize(vec3(r.x, abs(r.y), r.z)), MOON_DIR), 0.), 42.);
+    c += vec3(.26, .44, .76) * mp * LOW * (.18 + .78 * cr) * exp(-t * .022) * .44;
     o = vec4(c, 1);
+}
+'''.replace("@NOISE@", NOISE)
+
+# Pre-bake static mountain heightmap and tileable Voronoi cracks once at startup
+BAKE_HGT = '''#version 430
+in vec2 uv;
+out float o;
+@NOISE@
+const mat2 M2 = mat2(.8, .6, -.6, .8);
+float ridge(vec2 p) {
+    float a = .5, s = 0., w = 1.;
+    for (int i = 0; i<6; i++) {
+        float n = 1.-abs(2.*vn(p)-1.);
+        n *= n;
+        s += a*n*w;
+        w = clamp(n*1.6, 0., 1.);
+        a *= .5;
+        p = M2*p*2.07+3.1;
+    }
+    return s;
+}
+void main() {
+    vec2 p = (uv - .5) * 560.;
+    float R = length(p);
+    o = 21.*pow(ridge(p*.021+vec2(5.3, 1.7)), 1.7)*smoothstep(56., 112., R)*(1.-.35*smoothstep(150., 210., R));
+}
+'''.replace("@NOISE@", NOISE)
+
+BAKE_VOR = '''#version 430
+in vec2 uv;
+out float o;
+@NOISE@
+void main() {
+    float P = 8.;
+    vec2 p = uv * P, n = floor(p), f = fract(p), mg, mr;
+    float md = 9.;
+    for (int j = -1; j<2; j++) for (int i = -1; i<2; i++) {
+        vec2 g = vec2(i, j);
+        vec2 c = mod(n + g, P);
+        vec2 v = g + vec2(h2(c), h2(c + 17.)) - f;
+        float d = dot(v, v);
+        if (d < md) { md = d; mr = v; mg = g; }
+    }
+    md = 9.;
+    for (int j = -2; j<3; j++) for (int i = -2; i<3; i++) {
+        vec2 g = mg + vec2(i, j);
+        vec2 c = mod(n + g, P);
+        vec2 v = g + vec2(h2(c), h2(c + 17.)) - f;
+        if (dot(mr - v, mr - v) > 1e-5) md = min(md, dot(.5*(mr + v), normalize(v - mr)));
+    }
+    o = md;
 }
 '''.replace("@NOISE@", NOISE)
 
@@ -1589,8 +1757,13 @@ void main() {
 
 # --------------------------------------------------------------- scene
 class Scene:
-    def __init__(self):
-        c = self.ctx = moderngl.create_standalone_context(require=430)
+    def __init__(self, ctx=None, quality="smooth60"):
+        global Q, PETAL_GRAINS, HEART_GRAINS, FROST_GRAINS, FIELD, SNOW
+        Q = PRESETS[quality]
+        PETAL_GRAINS, HEART_GRAINS, FROST_GRAINS = Q["petal"], Q["heart"], Q["frost"]
+        FIELD, SNOW = Q["field"], Q["snow"]
+        c = self.ctx = ctx or moderngl.create_standalone_context(require=430)
+        self.live = ctx is not None
         self.gpu = c.info["GL_RENDERER"]
         flower = Flower()
         self.parts = flower.parts
@@ -1598,17 +1771,48 @@ class Scene:
         self.count = len(grains)
         self.flakes = Flakes(flower, goals)
         field, order = make_field()
+        self.field_born = field[:, 4].copy()
+        self.field_free = field[:, 5].copy()
+        self.field_pos = np.column_stack([field[:, 0], np.zeros(len(field)), field[:, 1]])
+        self.field_rad = field[:, 2].copy() * 1.45 + 0.35
         self.flowers = len(field)
 
         def program(vs, fs):
             return c.program(vertex_shader=vs, fragment_shader=fs)
 
+        gem_fs = (GEM.replace("@BUD_HI@", str(Q["bud_hi"]))
+                  .replace("@BUD_LO@", str(Q["bud_lo"]))
+                  .replace("@GEM_AA@", str(Q["gem_aa"]))
+                  .replace("@GEM_BOUNCES@", str(Q["gem_bounces"]))
+                  .replace("@FULL_DISP@", "1" if quality == "ultra" else "0"))
+        world_fs = (WORLD.replace("@M_SKY@", str(Q["m_sky"]))
+                    .replace("@M_REF@", str(Q["m_ref"])))
+
         self.p_grain, self.p_frost = program(GRAIN_VS, GRAIN_FS), program(FROST_VS, GRAIN_FS)
         self.p_sprite, self.p_ice = program(SPRITE_VS, SPRITE_FS), program(ICE_VS, ICE_FS)
-        self.p_gem, self.p_world, self.p_copy = program(QUAD, GEM), program(QUAD, WORLD), program(QUAD, COPY)
+        self.p_gem, self.p_world, self.p_copy = program(QUAD, gem_fs), program(QUAD, world_fs), program(QUAD, COPY)
         self.p_down, self.p_up, self.p_final = program(QUAD, DOWN), program(QUAD, UP), program(QUAD, FINAL)
         self.full = {p: c.vertex_array(p, []) for p in (self.p_gem, self.p_world, self.p_copy, self.p_down,
                                                         self.p_up, self.p_final)}
+        self.put(self.p_sprite, RES=(float(W), float(H)))
+        self.put(self.p_gem, RES=(float(W), float(H)))
+        self.put(self.p_world, RES=(float(W), float(H)))
+        self.put(self.p_grain, GAIN=float(Q["gain"]), PSIZE=float(Q["ps"]))
+
+        # pre-bake mountain heightmap and tileable Voronoi cracks into GPU textures once
+        def bake(fs, size, repeat):
+            t = c.texture((size, size), 1, dtype="f2")
+            t.filter = (moderngl.LINEAR, moderngl.LINEAR)
+            t.repeat_x = t.repeat_y = repeat
+            fb = c.framebuffer([t])
+            fb.use()
+            p = program(QUAD, fs)
+            c.vertex_array(p, []).render(moderngl.TRIANGLES, 3)
+            return t
+        self.hgt_tex = bake(BAKE_HGT, 512, False)
+        self.vor_tex = bake(BAKE_VOR, 512, True)
+        self.p_world["HGT_TEX"].value = 2
+        self.p_world["VOR_TEX"].value = 3
 
         def points(a, n):
             return c.vertex_array(self.p_grain, [(c.buffer(a.tobytes()), "4f 4f 4f 4f", "a", "b", "c", "e"),
@@ -1639,12 +1843,18 @@ class Scene:
             t.repeat_x = t.repeat_y = False
             return t
         self.hdr, self.flat = texture(W, H), texture(W, H)
-        self.mip = [texture(W >> i, H >> i) for i in range(1, 8)]
-        self.blur = [texture(W >> i, H >> i) for i in range(1, 7)]
+        bg_w, bg_h = max(320, int(W * Q["bg_scale"])), max(180, int(H * Q["bg_scale"]))
+        self.bg_tex = texture(bg_w, bg_h) if Q["bg_scale"] < 0.99 else None
+        self.f_bg = c.framebuffer([self.bg_tex]) if self.bg_tex is not None else None
+        self.mip = [texture(max(1, W >> i), max(1, H >> i)) for i in range(1, 8)]
+        self.blur = [texture(max(1, W >> i), max(1, H >> i)) for i in range(1, 7)]
         self.f_hdr, self.f_flat = c.framebuffer([self.hdr]), c.framebuffer([self.flat])
         self.f_mip, self.f_blur = [c.framebuffer([t]) for t in self.mip], [c.framebuffer([t]) for t in self.blur]
-        self.f_ms = c.framebuffer([c.renderbuffer((W, H), 4, samples=8, dtype="f2")])
-        self.f_out = c.framebuffer([c.texture((W, H), 4, dtype="f1")])
+        self.msaa = Q["msaa"]
+        self.f_ms = c.framebuffer([c.renderbuffer((W, H), 4, samples=self.msaa, dtype="f2")]) if self.msaa > 0 else None
+        self.f_out = None if self.live else c.framebuffer([c.texture((W, H), 4, dtype="f1")])
+        self.petal_parts = sum(1 for m in self.parts if m["kind"] == "petal")
+        self.outer_petals = sum(1 for m in self.parts if m["kind"] == "petal" and m["ring"] < 2)
 
         # snow falls exactly one height per loop, so it is back in place at the seam
         g, n = np.random.default_rng(14), SNOW
@@ -1652,6 +1862,17 @@ class Scene:
         self.snow_size = 3.4 + 8.5 * g.random(n) ** 3
         self.snow_phase, self.snow_sway = g.uniform(0, 2 * math.pi, (n, 3)), g.uniform(.06, .22, (n, 2))
         self.snow_turns, self.snow_spin = g.integers(1, 4, (n, 2)), g.choice([-2, -1, 1, 2], n)
+
+        # rising golden & icy-cyan ember wisps / fireflies drifting upward during the enchanted night act
+        nf = 140
+        fa = g.uniform(0, 2 * math.pi, nf)
+        fr = np.where(g.random(nf) < .35, g.uniform(.1, 1.3, nf), g.uniform(1.5, 11.5, nf))
+        self.ff_pos = np.column_stack([np.cos(fa) * fr, g.uniform(.08, 3.6, nf), np.sin(fa) * fr - 2.2 * (fr > 2)])
+        self.ff_spd = g.uniform(.18, .48, nf)
+        self.ff_ph = g.uniform(0, 2 * math.pi, (nf, 2))
+        self.ff_sz = g.uniform(4.2, 8.2, nf)
+        warm_m = g.random(nf) < .62
+        self.ff_col = np.where(warm_m[:, None], np.array([[1.45, .86, .34]]), np.array([[.48, 1.05, 1.35]]))
 
         # each shard leans toward the nearest free petal of the outer ring
         R0 = self.upright(1.)[0]
@@ -1683,12 +1904,14 @@ class Scene:
 
     # ---- motion
     def camera(self, t):
-        """looks down at the flower, glides to the ice for the lake, and climbs back"""
-        el = math.radians(curve(t, (0, 45.6), (2.5, 45.6), (6.3, 11.0), (9.8, 8.2), (12.7, 45.6)))
-        dist = curve(t, (.6, 4.65), (2.6, 4.60), (3.7, 4.45), (6.6, 6.2), (9.8, 6.9), (12.7, 4.65))
-        up = curve(t, (2.7, .20), (6.4, .78), (9.8, .88), (12.7, .20))
-        yaw = .20 * math.sin(2 * math.pi * (t / T_END - .10)) \
-            + curve(t, (2.9, 0.), (6.4, -.20), (9.6, .06), (12.4, 0.))
+        """looks down at the flower, glides low for a sweeping enchanted-night panorama, and climbs back"""
+        el = math.radians(curve(t, (0, 45.6), (2.5, 45.6), (6.3, 11.0), (10.5, 7.6), (16.5, 9.2),
+                                (21.6, 8.2), (22.7 + HOLD - 10.0, 45.6)))
+        dist = curve(t, (.6, 4.65), (2.6, 4.60), (3.7, 4.45), (6.6, 6.2), (11.0, 6.8), (16.5, 7.4),
+                     (21.6, 6.9), (22.7 + HOLD - 10.0, 4.65))
+        up = curve(t, (2.7, .20), (6.4, .78), (11.0, .86), (16.5, .92), (21.6, .86), (22.7 + HOLD - 10.0, .20))
+        yaw = .18 * math.sin(2 * math.pi * (t / T_END - .10)) \
+            + curve(t, (2.9, 0.), (6.4, -.22), (11.2, .16), (16.5, -.28), (21.6, .08), (22.4 + HOLD - 10.0, 0.))
         q = t - T_HIT
         jolt = .022 * math.exp(-q / .09) * math.cos(q * 40) if q > 0 else 0.
         at = np.array([0, up + jolt, 0])
@@ -1803,9 +2026,34 @@ class Scene:
             m = p[:, 1] > 0
             add(p[m], np.where(f.big[m], 20., 9.), f.rot[:46][m] + 4 * q, (.5, .85, 1.1), 1.1 * (1 - q / 1.1))
         out.append(self.snowfall(t, cam))
+        ff = self.fireflies(t, cam)
+        if len(ff):
+            out.append(ff)
         a = np.concatenate(out)[:MAX_SPRITES].astype("f4")
         self.sprite_buf.write(a.tobytes())
         return len(a)
+
+    def fireflies(self, t, cam):
+        env = float(ease(4.5, 7.2, t)) * (1 - float(ease(T_FREE - .4, T_FREE + 1.8, t)))
+        if env <= 0.01:
+            return np.empty((0, 8), "f4")
+        p = self.ff_pos.copy()
+        p[:, 1] = (p[:, 1] + self.ff_spd * t) % 3.8
+        p[:, 0] += .28 * np.sin(t * .65 + self.ff_ph[:, 0])
+        p[:, 2] += .22 * np.cos(t * .52 + self.ff_ph[:, 1])
+        m = (p - cam[0]) @ cam[1] > .9
+        if not m.any():
+            return np.empty((0, 8), "f4")
+        p = p[m]
+        x, y, z = self.project(p, cam)
+        on = (x > -30) & (x < W + 30) & (y > -30) & (y < H + 30)
+        if not on.any():
+            return np.empty((0, 8), "f4")
+        tw = .35 + .65 * (0.5 + 0.5 * np.sin(t * 2.4 + self.ff_ph[m, 0] * 3.0)) ** 2
+        hf = np.clip(p[:, 1] / .45, 0, 1) * np.clip((3.8 - p[:, 1]) / .7, 0, 1)
+        size = np.minimum(self.ff_sz[m] * 5.0 / z, 8.8)
+        al = env * tw * hf * .85
+        return np.column_stack([x[on], y[on], size[on], np.zeros(on.sum()), self.ff_col[m][on], al[on]])
 
     def snowfall(self, t, cam):
         a, p = 2 * math.pi * t / T_END, self.snow.copy()
@@ -1821,64 +2069,154 @@ class Scene:
         al *= np.where(size > 16, np.clip(1.5 - size / 60, .35, 1), 1)
         on = (x > -40) & (x < W + 40) & (y > -40) & (y < H + 40)
         rot = self.snow_phase[m, 2] + self.snow_spin[m] * a
-        return np.column_stack([x, y, np.minimum(size, 46), rot, np.tile((.45, .75, 1.), (len(x), 1)), al])[on]
+        return np.column_stack([x, y, np.minimum(size, 30), rot, np.tile((.45, .75, 1.), (len(x), 1)), al])[on]
 
     # ---- drawing
     def quad(self, p):
         self.full[p].render(moderngl.TRIANGLES, 3)
 
+    def gem_scissor(self, pose, cam, opened):
+        """tight screen-space scissor box around the crystal and its lake reflection"""
+        cc = pose[1]
+        r = 1.05 if opened > 0.05 else 0.78
+        pts = []
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                for sz in (-1, 1):
+                    p = cc + np.array([sx, sy, sz]) * r
+                    pts.append(p)
+                    if p[1] > 0.0:
+                        pts.append(np.array([p[0], -0.04 - p[1], p[2]]))
+        pts = np.array(pts)
+        x, y, z = self.project(pts, cam)
+        m = z > 0.2
+        if not m.any():
+            return None
+        pad = 24
+        x0 = max(0, int(np.floor(x[m].min())) - pad)
+        x1 = min(W, int(np.ceil(x[m].max())) + pad)
+        # OpenGL scissor origin is bottom-left; project() returns top-left Y
+        y_top = int(np.floor(y[m].min())) - pad
+        y_bot = int(np.ceil(y[m].max())) + pad
+        y0 = max(0, H - y_bot)
+        y1 = min(H, H - y_top)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return (x0, y0, x1 - x0, y1 - y0)
+
     def draw_ice(self, t, cam, mirror, shared):
-        """the solid flowers, sorted back to front, first their reflection and then themselves"""
+        """the solid flowers, frustum-culled and sorted back to front"""
         c, n = self.ctx, len(self.parts)
-        far = len(self.ids) if t > BEATS[0] else n
-        self.f_ms.use()
-        c.clear(0, 0, 0, 0)
+        np_, no_ = self.petal_parts, self.outer_petals
+        part_mask = np.arange(n, dtype="i4")
+        if t > BEATS[0]:
+            eye, w, u, _ = cam
+            q = self.field_pos - eye
+            z_f = q @ w
+            x_f = np.abs(q @ u)
+            lim_x = z_f * (W / H * TAN * 1.15) + self.field_rad
+            vis = (self.field_born <= t) & (t - self.field_free <= 3.0) & (z_f > -self.field_rad) & (x_f < lim_x)
+            alive_f = np.nonzero(vis)[0]
+            if len(alive_f):
+                # hero + near 20 keep full needles; mid keep petals; far keep 2 rings; very far keep outer ring
+                near_f = alive_f[alive_f < 20]
+                mid_f = alive_f[(alive_f >= 20) & (alive_f < 75)]
+                far_f = alive_f[(alive_f >= 75) & (alive_f < 150)]
+                vfar_f = alive_f[alive_f >= 150]
+                chunks = [part_mask]
+                if len(near_f):
+                    chunks.append(((near_f + 1)[:, None] * n + np.arange(n)[None, :]).ravel())
+                if len(mid_f):
+                    chunks.append(((mid_f + 1)[:, None] * n + np.arange(np_)[None, :]).ravel())
+                if len(far_f):
+                    chunks.append(((far_f + 1)[:, None] * n + np.arange(no_)[None, :]).ravel())
+                if len(vfar_f):
+                    chunks.append(((vfar_f + 1)[:, None] * n + np.arange(6)[None, :]).ravel())
+                part_mask = np.concatenate(chunks)
+        # mirror reflection for hero + near flowers only
+        mir_limit = (Q["mirror_near"] + 1) * n
+        direct = self.f_ms is None
+        if not direct:
+            self.f_ms.use()
+            c.clear(0, 0, 0, 0)
         c.blend_func = moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA
         for mir in (mirror * 1.15, 0.):
-            p = self.where[:far] * ((1, -1, 1) if mir else (1, 1, 1))
-            z = (self.root[:far] - cam[0]) @ cam[1]
-            o = np.lexsort((-((p - cam[0]) @ cam[1]), -np.round(z, 3)))
-            self.order_buf.write(self.ids[:far][o].tobytes())
+            idx = part_mask[part_mask < mir_limit] if mir > 0. else part_mask
+            if len(idx) == 0:
+                continue
+            p = self.where[idx]
+            if mir > 0.:
+                p = p * (1, -1, 1)
+            d_root = (self.root[idx] - cam[0]) @ cam[1]
+            d_part = (p - cam[0]) @ cam[1]
+            o = np.argsort(-(np.round(d_root, 2) * 100.0 + np.clip(d_part - d_root, -2.0, 2.0)))
+            self.order_buf.write(self.ids[idx][o].tobytes())
             self.put(self.p_ice, MIR=mir, FIRST=0, TFREE=T_FREE, **shared)
-            self.v_ice.render(moderngl.TRIANGLES, vertices=self.ice_vertices, instances=far)
-        c.copy_framebuffer(self.f_flat, self.f_ms)
-        self.f_hdr.use()
-        self.flat.use(0)
-        self.put(self.p_copy, S=0)
-        self.quad(self.p_copy)
+            self.v_ice.render(moderngl.TRIANGLES, vertices=self.ice_vertices, instances=len(idx))
+        if not direct:
+            c.copy_framebuffer(self.f_flat, self.f_ms)
+            self.f_hdr.use()
+            self.flat.use(0)
+            self.put(self.p_copy, S=0)
+            self.quad(self.p_copy)
         c.blend_func = moderngl.ONE, moderngl.ONE
 
     def draw_grains(self, t, mirror):
-        dim = curve(t, (3.9, 1.), (6.2, .66), (9.8, .66), (11.6, 1.))
+        dim = curve(t, (3.9, 1.), (6.2, .66), (9.8 + HOLD, .66), (11.6 + HOLD, 1.))
         for mode, on in ((0, t < 1.7), (1, t > .62)):
             for mir in (0., mirror) if on else ():
-                self.put(self.p_grain, MODE=mode, MIR=mir, WGT=dim)
+                self.put(self.p_grain, MODE=mode, MIR=mir, WGT=dim, TFREE=T_FREE, TGATHER=T_GATHER)
                 self.v_grain.render(moderngl.POINTS)
         if BEATS[0] < t < FIELD_END:
             first = 0
-            for num, n in FIELD:
+            for tier, (num, n) in enumerate(FIELD):
                 num = min(num, self.flowers - first)
-                for mir in (0., mirror):
+                mirs = (0., mirror) if (tier == 0 or Q["mirror_near"] >= 100) else (0.,)
+                for mir in mirs:
                     self.put(self.p_grain, MODE=2, MIR=mir, BASE=first, WGT=self.count / n)
                     self.v_field.render(moderngl.POINTS, vertices=n, instances=num)
                 first += num
 
-    def finish(self):
-        """bloom, tone mapping, read back"""
+    def finish(self, to_screen=None):
+        """bloom, tone mapping, optional readback"""
         src = self.hdr
-        for tex, fb in zip(self.mip, self.f_mip):
-            fb.use()
-            src.use(0)
-            self.put(self.p_down, S=0)
-            self.quad(self.p_down)
-            src = tex
-        for i in range(5, -1, -1):
-            self.f_blur[i].use()
-            src.use(0)
-            self.mip[i].use(1)
-            self.put(self.p_up, S=0, B=1, K=.62)
-            self.quad(self.p_up)
-            src = self.blur[i]
+        if Q["fast_bloom"]:
+            # skip the first huge 1/2 mip blur pass: identical silky halo at ~2x lower bandwidth
+            for i in range(1, 7):
+                self.f_mip[i].use()
+                src.use(0)
+                self.put(self.p_down, S=0)
+                self.quad(self.p_down)
+                src = self.mip[i]
+            for i in range(5, 0, -1):
+                self.f_blur[i].use()
+                src.use(0)
+                self.mip[i].use(1)
+                self.put(self.p_up, S=0, B=1, K=.68)
+                self.quad(self.p_up)
+                src = self.blur[i]
+        else:
+            for tex, fb in zip(self.mip, self.f_mip):
+                fb.use()
+                src.use(0)
+                self.put(self.p_down, S=0)
+                self.quad(self.p_down)
+                src = tex
+            for i in range(5, -1, -1):
+                self.f_blur[i].use()
+                src.use(0)
+                self.mip[i].use(1)
+                self.put(self.p_up, S=0, B=1, K=.62)
+                self.quad(self.p_up)
+                src = self.blur[i]
+        if to_screen is not None:
+            self.ctx.screen.use()
+            self.ctx.viewport = (0, 0, to_screen[0], to_screen[1])
+            self.hdr.use(0)
+            src.use(1)
+            self.put(self.p_final, S=0, B=1)
+            self.quad(self.p_final)
+            return None
         self.f_out.use()
         self.hdr.use(0)
         src.use(1)
@@ -1886,38 +2224,38 @@ class Scene:
         self.quad(self.p_final)
         return np.frombuffer(self.f_out.read(components=3), "u1").reshape(H, W, 3)[::-1].copy()
 
-    def render(self, t):
+    def render(self, t, to_screen=None):
         c, early = self.ctx, t < 6
         pose, cam = self.crystal(t), self.camera(t)
 
         beat = phase = 0.
-        for b, a in zip(BEATS, (1., .75, .75)):
-            if b <= t < b + .85:
-                phase = (t - b) / .85
+        for b, a in zip(BEATS, (1., .75, .75, .62, .62)):
+            if b <= t < b + .90:
+                phase = (t - b) / .90
                 beat = a * min(1, (t - b) / .06) * (1 - float(ease(.75, 1, phase)))
         self.pose_petals(t, beat * math.sin(math.pi * min(phase * 1.6, 1)))
 
-        # the ring: the first wakes the flowers, the second the sky, the third races to the cabin
+        # the ring: field, sky, cabin, then two serene enchanted-night pulses
         ring = ring_light = 0.
         for n, b in enumerate(BEATS):
             s = t - b - .12
-            if 0 <= s < 2.4 and (n == 2 or t < BEATS[n + 1] + .12):
-                ring = .3 + 1.1 * s + (3.3, 6., 52.)[n] * s * s
-                ring_light = (1., .55, .60)[n] * math.exp(-s / (1.2, .9, .9)[n]) * float(ease(0, .25, s))
+            if 0 <= s < 2.6 and (n == len(BEATS) - 1 or t < BEATS[n + 1] + .12):
+                ring = .3 + 1.1 * s + (3.3, 6., 52., 8., 10.)[n] * s * s
+                ring_light = (1., .55, .60, .48, .48)[n] * math.exp(-s / (1.2, .9, .9, 1.1, 1.1)[n]) * float(ease(0, .25, s))
 
         # brightness of the heart and of the frost
         q = t - T_HIT
         first = BEATS[0] + .1
-        glow = .5 * beat + curve(t, (0, 1.), (1.6, .95), (3.6, .85), (first, 1.15), (6.2, .85), (9.6, .85),
-                                 (11.6, .8), (14.6, 1.))
+        glow = .5 * beat + curve(t, (0, 1.), (1.6, .95), (3.6, .85), (first, 1.15), (6.2, .85),
+                                 (9.6 + HOLD, .85), (11.6 + HOLD, .8), (14.6 + HOLD, 1.))
         frost_light = curve(t, (T_HIT - .1, 0.), (T_HIT, 1.), (1.6, .7), (3.6, .8), (first, 1.1), (6.0, .7),
-                            (9.5, .7), (10.6, .8), (12.0, .5))
+                            (9.5 + HOLD, .7), (10.6 + HOLD, .8), (12.0 + HOLD, .5))
         if q > 0:
             frost_light += 1.6 * math.exp(-q / .16)
-        frost_tip = curve(t, (1.0, 1.), (2.6, 0.), (10.3, 0.), (10.7, .5), (12.0, .5))
+        frost_tip = curve(t, (1.0, 1.), (2.6, 0.), (10.3 + HOLD, 0.), (10.7 + HOLD, .5), (12.0 + HOLD, .5))
 
         # crystal <-> flower
-        x = float(ease(.6, 1.6, t)) if early else 1 - float(ease(T_GATHER, 13.7, t))
+        x = float(ease(.6, 1.6, t)) if early else 1 - float(ease(T_GATHER, 13.7 + HOLD, t))
         heart = pose[1] * (1 - x) + HEART * x
         opened = 1 - (1 - float(np.clip((t - OPEN0) / (OPEN1 - OPEN0), 0, 1))) ** 2.2 if early else 0.
         shard_ice = 1 - float(ease(1.15, 1.75, t)) if early else -1.
@@ -1925,13 +2263,14 @@ class Scene:
             else -.72 + 1.47 * float(ease(SOLID0, SOLID1, t))
 
         # sky and cabin
-        aurora = curve(t, (BEATS[1] + .1, 0.), (BEATS[1] + 1.5, 1.), (10.3, 1.), (12.2, 0.))
-        night = .35 + .65 * curve(t, (3.4, 0.), (5.4, .55), (BEATS[1] + 1.3, 1.), (10.3, 1.), (12.4, 0.))
+        aurora = curve(t, (BEATS[1] + .1, 0.), (BEATS[1] + 1.5, 1.), (10.3 + HOLD, 1.), (12.2 + HOLD, 0.))
+        night = .35 + .65 * curve(t, (3.4, 0.), (5.4, .55), (BEATS[1] + 1.3, 1.),
+                                  (10.3 + HOLD, 1.), (12.4 + HOLD, 0.))
         s = t - T_LIGHT
         window = 0. if s < 0 else (1 - math.exp(-s / .07)) * (1 + .9 * math.exp(-s / .28)) \
-            * (1 - float(ease(10.6, 12., t)))
+            * (1 - float(ease(10.6 + HOLD, 12. + HOLD, t)))
         spill = (1 - .45 * float(ease(.7, 2.6, t))) * (1 - float(ease(3.0, 5.0, t))) if early \
-            else float(ease(13.4, 15., t))
+            else float(ease(13.4 + HOLD, 15. + HOLD, t))
 
         eye, w, u, v = (tuple(k) for k in cam)
         view = dict(EYE=eye, CW_=w, CU=u, CV=v, ASP=W / H, TF=TAN, SHY=SHIFT, T=t, CC=tuple(pose[1]),
@@ -1943,48 +2282,87 @@ class Scene:
                  WARM=window, GLOW=spill, **view)
         self.put(self.p_gem, MK=.30, HI=1., SA=shard_ice, **view)
 
-        self.f_hdr.use()
         c.disable(moderngl.BLEND)
-        self.quad(self.p_world)
+        self.hgt_tex.use(2)
+        self.vor_tex.use(3)
+        if self.f_bg is not None:
+            self.f_bg.use()
+            self.quad(self.p_world)
+            self.f_hdr.use()
+            self.bg_tex.use(0)
+            self.put(self.p_copy, S=0)
+            self.quad(self.p_copy)
+        else:
+            self.f_hdr.use()
+            self.quad(self.p_world)
         if t < 1.8 or t > SOLID0 - .1:
-            self.p_gem["SH"].write(self.shards(opened).reshape(-1, 4).astype("f4").tobytes())
-            c.enable(moderngl.BLEND)
-            c.blend_func = moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA
-            self.quad(self.p_gem)
+            box = self.gem_scissor(pose, cam, opened)
+            if box is not None:
+                self.p_gem["SH"].write(self.shards(opened).reshape(-1, 4).astype("f4").tobytes())
+                c.enable(moderngl.BLEND)
+                c.blend_func = moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA
+                c.scissor = box
+                self.quad(self.p_gem)
+                c.scissor = None
         c.enable(moderngl.BLEND | moderngl.PROGRAM_POINT_SIZE)
         c.blend_func = moderngl.ONE, moderngl.ONE
         self.v_frost.render(moderngl.POINTS)
-        mirror = curve(t, (3.2, .17), (6.2, .42), (9.8, .42), (12.0, .17))
-        if .7 < t < 13.2:
+        mirror = curve(t, (3.2, .17), (6.2, .42), (9.8 + HOLD, .42), (12.0 + HOLD, .17))
+        if .7 < t < 13.2 + HOLD:
             self.draw_ice(t, cam, mirror, dict(A=aurora, LOW=night, RING=ring, **plant, **view))
         self.draw_grains(t, mirror)
         self.v_sprite.render(moderngl.POINTS, vertices=self.sprites(t, cam, pose))
         c.disable(moderngl.BLEND)
-        return self.finish()
+        return self.finish(to_screen=to_screen)
 
 
 # --------------------------------------------------------------- run
 def main():
+    global W, H
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--scale", type=float, default=None, help="live window scale")
+    ap.add_argument("--res", help="render resolution WxH (default: desktop 16:9)")
+    ap.add_argument("--scale", type=float, default=None, help="internal render scale (defaults to preset scale)")
+    ap.add_argument("--quality", choices=sorted(PRESETS), default=None,
+                    help="auto (nvidia60 on NVIDIA, smooth60 on iGPU), fast, balanced, ultra")
+    ap.add_argument("--fullscreen", action="store_true", help="run fullscreen")
+    ap.add_argument("--windowed", action="store_true", help="show window title bar/frame")
     ap.add_argument("--snap", help="save PNGs at these seconds and exit, e.g. 0,2.3,9.3")
     ap.add_argument("--out", default="snaps", help="output folder for --snap")
     ap.add_argument("--video", help="save as 60 fps mp4 (needs ffmpeg)")
     args = ap.parse_args()
 
-    t0 = time.perf_counter()
-    sc = Scene()
-    print(f"ready in {time.perf_counter() - t0:.1f}s, {sc.gpu}")
+    # use true physical desktop resolution on Windows (avoids 125% DPI downscaling)
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
 
-    if args.snap:
-        os.makedirs(args.out, exist_ok=True)
-        for s in sorted(float(v) for v in args.snap.split(",")):
-            p = os.path.join(args.out, f"ice_flower_{s:05.2f}.png")
-            pygame.image.save(pygame.image.frombuffer(sc.render(s % T_END).tobytes(), (W, H), "RGB"), p)
-            print(f"saved {p}")
-        return
+    if args.res:
+        rw, rh = (int(x) for x in args.res.lower().split("x"))
+    else:
+        pygame.display.init()
+        info = pygame.display.Info()
+        rw, rh = info.current_w, info.current_h
+        if rw <= 0 or rh <= 0:
+            rw, rh = 1920, 1080
 
-    if args.video:
+    if args.snap or args.video:
+        quality = args.quality or "nvidia60"
+        scale = args.scale if args.scale is not None else PRESETS[quality]["r_scale"]
+        W = max(320, int(round(rw * scale / 2)) * 2)
+        H = max(180, int(round(rh * scale / 2)) * 2)
+        t0 = time.perf_counter()
+        sc = Scene(quality=quality)
+        print(f"ready in {time.perf_counter() - t0:.1f}s, {sc.gpu} ({W}x{H}, {quality})")
+        if args.snap:
+            os.makedirs(args.out, exist_ok=True)
+            for s in sorted(float(v) for v in args.snap.split(",")):
+                p = os.path.join(args.out, f"ice_flower_{s:05.2f}.png")
+                pygame.image.save(pygame.image.frombuffer(sc.render(s % T_END).tobytes(), (W, H), "RGB"), p)
+                print(f"saved {p}")
+            return
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
                "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709",
@@ -2004,22 +2382,44 @@ def main():
         return
 
     pygame.init()
-    scale = args.scale or min(1.0, (pygame.display.Info().current_h - 120) / H)
-    win = pygame.display.set_mode((int(W * scale), int(H * scale)))
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 4)
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE)
+    flags = pygame.OPENGL | pygame.DOUBLEBUF
+    if args.fullscreen:
+        flags |= pygame.FULLSCREEN
+    elif not args.windowed:
+        flags |= pygame.NOFRAME
+    pygame.display.set_mode((rw, rh), flags, vsync=1)
     pygame.display.set_caption("ice flower")
-    clock = pygame.time.Clock()
+    ctx = moderngl.create_context(require=430)
+    gpu_name = ctx.info["GL_RENDERER"]
+    quality = args.quality or ("nvidia60" if "NVIDIA" in gpu_name.upper() else "smooth60")
+    scale = args.scale if args.scale is not None else PRESETS[quality]["r_scale"]
+    W = max(320, int(round(rw * scale / 2)) * 2)
+    H = max(180, int(round(rh * scale / 2)) * 2)
+
+    t0 = time.perf_counter()
+    sc = Scene(ctx=ctx, quality=quality)
+    print(f"ready in {time.perf_counter() - t0:.1f}s, {sc.gpu} ({rw}x{rh} display, {W}x{H} render, {quality})")
+
     start = time.perf_counter()
+    fps_t, frames = start, 0
     while True:
         for e in pygame.event.get():
             if e.type == pygame.QUIT or (e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE):
                 return
             if e.type == pygame.KEYDOWN and e.key == pygame.K_SPACE:
                 start = time.perf_counter()
-        im = sc.render((time.perf_counter() - start) % T_END)
-        surf = pygame.image.frombuffer(im.tobytes(), (W, H), "RGB")
-        win.blit(pygame.transform.smoothscale(surf, win.get_size()), (0, 0))
+        sc.render((time.perf_counter() - start) % T_END, to_screen=(rw, rh))
         pygame.display.flip()
-        clock.tick(FPS)
+        frames += 1
+        now = time.perf_counter()
+        if now - fps_t >= 1.0:
+            fps = frames / (now - fps_t)
+            pygame.display.set_caption(f"ice flower — {fps:.0f} FPS ({rw}x{rh}, {quality})")
+            print(f"fps: {fps:.1f}", flush=True)
+            fps_t, frames = now, 0
 
 
 if __name__ == "__main__":
