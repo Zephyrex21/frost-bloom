@@ -62,7 +62,20 @@ Measured across the animation pipeline during optimization:
 
 > **Tip (Windows laptops with hybrid GPUs):** Open **Settings → System → Display → Graphics**, add `.venv\Scripts\python.exe`, and select **High Performance (NVIDIA GPU)**. `frost-bloom` automatically detects NVIDIA GPUs and selects `nvidia60`.
 
-## Quick Start
+## Interactive WebGL2 Edition (`web/`)
+
+A pure browser **WebGL2 / GLSL ES 3.00** port lives in [`web/`](web/) with zero build step and zero external dependencies:
+- **Plays the full intro once** (crystal impact → frost → bloom → 336 flowers → aurora → cabin smoke → enchanted night)
+- **Does not dissolve or reset** — settles seamlessly into a living infinite night scene
+- **Full interactive controls** once the intro finishes:
+  - **Drag** — smooth damped 360° camera orbit
+  - **Scroll / Pinch** — zoom right into the frosted petals or out across the frozen valley
+  - **Double-click / `Space` / `Pulse`** — fire a new golden-cyan heartbeat wave across all 336 flowers
+  - **HUD** — `Pulse`, `Replay`, `High / Smooth` quality toggle, `Fullscreen`, `H` to hide UI, live FPS badge
+
+Open `web/index.html` locally (or serve with `python -m http.server` inside `web/`). To publish on **GitHub Pages**, set **Settings → Pages → Source** to your branch and `/web` (or move `web/` files to root; note GitHub Pages is free for public repos and requires GitHub Pro for private repos).
+
+## Quick Start (Desktop Python)
 
 ### Windows (One-Click)
 Double-click [`run.bat`](run.bat) after installing dependencies.
@@ -103,6 +116,12 @@ python ice_flower.py --video frost_bloom.mp4 # export 29.1 s 60 FPS MP4 (needs f
 ```
 frost-bloom/
 ├── ice_flower.py      # Complete scene, procedural geometry, GLSL shaders & live runner
+├── web/               # Zero-dependency interactive WebGL2 port (GitHub Pages ready)
+│   ├── index.html     # Full-viewport canvas & minimal frosted-glass HUD
+│   ├── app.js         # WebGL2 engine, RGBA32F data textures & orbit/zoom/pulse controls
+│   ├── shaders.js     # GLSL ES 3.00 shaders matching the desktop pipeline
+│   ├── geometry.js    # Fast procedural mesh, grain, field & particle generators
+│   └── crystal_data.js# Exact exported crystal hull planes & edges
 ├── run.bat            # One-click Windows launcher
 ├── requirements.txt   # moderngl, numpy, pygame-ce
 ├── assets/            # 1080p showcase renders for this README

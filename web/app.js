@@ -1,0 +1,854 @@
+// Real-time interactive WebGL2 engine for frost-bloom
+// Plays the full intro once (0 -> 16.5s), then smoothly unlocks infinite interactive orbit/zoom/pulse.
+(function () {
+  "use strict";
+
+  const G = window.FB_GEO;
+  const S = window.FB_SHADERS;
+
+  const PRESETS = {
+    high: {
+      label: "High",
+      petal: 8000, heart: 1100, frost: 160,
+      field: [[16, 8500], [60, 2600], [260, 650]],
+      snow: 2400, haze: 16000, mirrorNear: 24,
+      ps: 3.1, gain: 1.65, rScale: 1.0, bgScale: 0.72,
+    },
+    smooth: {
+      label: "Smooth",
+      petal: 4200, heart: 650, frost: 100,
+      field: [[16, 4000], [60, 1100], [260, 280]],
+      snow: 1400, haze: 9000, mirrorNear: 12,
+      ps: 2.7, gain: 2.25, rScale: 0.75, bgScale: 0.55,
+    }
+  };
+
+  const canvas = document.getElementById("gl");
+  const loader = document.getElementById("loader");
+  const hint = document.getElementById("hint");
+  const hud = document.getElementById("hud");
+  const titleEl = document.getElementById("title");
+  const badge = document.getElementById("badge");
+  const btnPulse = document.getElementById("btnPulse");
+  const btnReplay = document.getElementById("btnReplay");
+  const btnQuality = document.getElementById("btnQuality");
+  const btnFs = document.getElementById("btnFs");
+  const errEl = document.getElementById("err");
+
+  function showErr(msg) {
+    loader.classList.add("hidden");
+    errEl.style.display = "flex";
+    errEl.innerHTML = `<div><h2 style="margin-bottom:10px;font-weight:500;">WebGL2 Required</h2><p style="color:#a9c2e0;font-size:14px;">${msg}</p></div>`;
+  }
+
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: "high-performance" });
+  if (!gl) {
+    showErr("Your browser or GPU does not support WebGL2. Try a recent version of Chrome, Edge, or Firefox.");
+    return;
+  }
+
+  const extHalf = gl.getExtension("EXT_color_buffer_half_float") || gl.getExtension("EXT_color_buffer_float");
+  const extLin = gl.getExtension("OES_texture_half_float_linear");
+  const hdrFormat = extHalf ? { internal: gl.RGBA16F, type: gl.HALF_FLOAT, filter: (extLin || extHalf) ? gl.LINEAR : gl.NEAREST }
+                            : { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, filter: gl.LINEAR };
+
+  // Detect rough GPU tier for smart auto preset
+  const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+  const gpuName = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : "WebGL2";
+  const isMobileOrWeak = /android|iphone|ipad|swiftshader|llvmpipe|intel/i.test(gpuName);
+  let qualityKey = isMobileOrWeak ? "smooth" : "high";
+  btnQuality.textContent = PRESETS[qualityKey].label;
+
+  function compileShader(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      console.error(log, src.slice(0, 600));
+      throw new Error(log);
+    }
+    return sh;
+  }
+  function makeProgram(vsSrc, fsSrc, attribs) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+    if (attribs) attribs.forEach(([name, loc]) => gl.bindAttribLocation(p, loc, name));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p));
+    }
+    const locs = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) {
+      const info = gl.getActiveUniform(p, i);
+      locs[info.name] = gl.getUniformLocation(p, info.name);
+      if (info.name.endsWith("[0]")) locs[info.name.slice(0, -3)] = locs[info.name];
+    }
+    return { prog: p, u: locs };
+  }
+
+  function makeDataTex(w, h, data) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data);
+    return t;
+  }
+
+  function makeRT(w, h, repeat = false) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    const wrap = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, hdrFormat.filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, hdrFormat.filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    gl.texImage2D(gl.TEXTURE_2D, 0, hdrFormat.internal, Math.max(1, w), Math.max(1, h), 0, gl.RGBA, hdrFormat.type, null);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    return { tex: t, fb, w: Math.max(1, w), h: Math.max(1, h) };
+  }
+
+  function destroyRT(rt) {
+    if (!rt) return;
+    gl.deleteFramebuffer(rt.fb);
+    gl.deleteTexture(rt.tex);
+  }
+
+  function bindTex(unit, tex) {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+  }
+
+  // Compile all programs once
+  const pQuad = makeProgram(S.QUAD_VS, S.COPY_FS);
+  const pBakeHgt = makeProgram(S.QUAD_VS, S.BAKE_HGT_FS);
+  const pBakeVor = makeProgram(S.QUAD_VS, S.BAKE_VOR_FS);
+  const pWorld = makeProgram(S.QUAD_VS, S.WORLD_FS);
+  const pGem = makeProgram(S.QUAD_VS, S.makeGemFS(G.NP, G.NS));
+  const pGrain = makeProgram(S.makeGrainVS(G.NP), S.GRAIN_FS, [["a", 0], ["b", 1], ["c", 2], ["e", 3], ["n1", 4], ["n2", 5]]);
+  const pFrost = makeProgram(S.FROST_VS, S.GRAIN_FS, [["a", 0]]);
+  const pSprite = makeProgram(S.SPRITE_VS, S.SPRITE_FS, [["a", 0], ["b", 1]]);
+  const pIce = makeProgram(S.ICE_VS, S.ICE_FS, [["ord", 0]]);
+  const pDown = makeProgram(S.QUAD_VS, S.DOWN_FS);
+  const pUp = makeProgram(S.QUAD_VS, S.UP_FS);
+  const pFinal = makeProgram(S.QUAD_VS, S.FINAL_FS);
+
+  const emptyVao = gl.createVertexArray();
+  function drawQuad() {
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  // Upload crystal body planes once
+  const bodyFlat = new Float32Array(G.NP * 4);
+  for (let i = 0; i < G.NP; i++) bodyFlat.set(G.BODY[i], i * 4);
+  gl.useProgram(pGem.prog);
+  gl.uniform4fv(pGem.u.PL, bodyFlat);
+  gl.useProgram(pGrain.prog);
+  gl.uniform4fv(pGrain.u.PL, bodyFlat);
+
+  // Pre-bake mountain heightmap & tileable Voronoi cracks once
+  const hgtRT = makeRT(512, 512, false);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRT.fb);
+  gl.viewport(0, 0, 512, 512);
+  gl.disable(gl.BLEND);
+  gl.useProgram(pBakeHgt.prog);
+  drawQuad();
+
+  const vorRT = makeRT(512, 512, true);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, vorRT.fb);
+  gl.viewport(0, 0, 512, 512);
+  gl.useProgram(pBakeVor.prog);
+  drawQuad();
+
+  // Build shared Flower mesh once (same geometry for both presets!)
+  const flower = G.buildFlower(21);
+  const maxTriCount = Math.max(...flower.parts.map(m => m.count));
+  const iceVerts = maxTriCount * 3;
+  const trisTex = makeDataTex(9, flower.tris.length, flower.triTexData);
+  const partsData = new Float32Array(flower.parts.length * 4);
+  flower.parts.forEach((m, i) => {
+    partsData[i * 4] = m.first; partsData[i * 4 + 1] = m.count; partsData[i * 4 + 2] = m.born; partsData[i * 4 + 3] = m.free;
+  });
+  const partsTex = makeDataTex(flower.parts.length, 1, partsData);
+  const poseData = new Float32Array(flower.parts.length * 3 * 4);
+  const poseTex = makeDataTex(3, flower.parts.length, poseData);
+
+  // Dynamic preset scene data
+  let cfg, grains, frostCount, field, partsObj;
+  let fieldTex = null, vaoGrain = null, vaoField = null, vaoFrost = null, vaoIce = null, vaoSprite = null;
+  let ordBuf = null, spriteBuf = null, spriteArr = null;
+  let whereArr = null, rootArr = null, idsArr = null, ordOut = null;
+  let petalParts = 17, outerPetals = 12;
+
+  function buildSceneAssets(key) {
+    cfg = PRESETS[key];
+    grains = G.buildGrains(flower, cfg);
+    const frostArr = G.buildFrost(flower.frostSegs, cfg);
+    frostCount = frostArr.length / 4;
+    field = G.buildField(cfg);
+    partsObj = G.buildParticles(cfg);
+
+    if (fieldTex) gl.deleteTexture(fieldTex);
+    fieldTex = makeDataTex(2, field.count, field.texData);
+
+    function makeGrainVAO(floatArr) {
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const bo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, bo);
+      gl.bufferData(gl.ARRAY_BUFFER, floatArr, gl.STATIC_DRAW);
+      const B = 22 * 4;
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, B, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, B, 16);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, B, 32);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, B, 48);
+      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, B, 64);
+      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, B, 76);
+      return vao;
+    }
+    vaoGrain = makeGrainVAO(grains.buf);
+    vaoField = makeGrainVAO(grains.fieldBuf);
+
+    vaoFrost = gl.createVertexArray();
+    gl.bindVertexArray(vaoFrost);
+    const fbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, fbo);
+    gl.bufferData(gl.ARRAY_BUFFER, frostArr, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
+
+    // Instanced Ice VAO
+    const totalInst = (field.count + 1) * flower.parts.length;
+    ordBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, ordBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, totalInst * 8, gl.DYNAMIC_DRAW);
+    vaoIce = gl.createVertexArray();
+    gl.bindVertexArray(vaoIce);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.vertexAttribDivisor(0, 1);
+
+    // Sort table for translucent ice petals
+    whereArr = new Float32Array(totalInst * 3);
+    rootArr = new Float32Array(totalInst * 3);
+    idsArr = new Float32Array(totalInst * 2);
+    ordOut = new Float32Array(totalInst * 2);
+    const np = flower.parts.length;
+    for (let f = -1; f < field.count; f++) {
+      const fx = f < 0 ? 0 : field.list[f][0];
+      const fz = f < 0 ? 0 : field.list[f][1];
+      const fs = f < 0 ? 1 : field.list[f][2];
+      const fa = f < 0 ? 0 : field.list[f][3];
+      const cy = Math.cos(fa), sy = Math.sin(fa);
+      for (let p = 0; p < np; p++) {
+        const idx = (f + 1) * np + p;
+        const c = flower.parts[p].center;
+        whereArr[idx * 3 + 0] = (cy * c[0] + sy * c[2]) * fs + fx;
+        whereArr[idx * 3 + 1] = c[1] * fs;
+        whereArr[idx * 3 + 2] = (-sy * c[0] + cy * c[2]) * fs + fz;
+        rootArr[idx * 3 + 0] = fx;
+        rootArr[idx * 3 + 1] = 0;
+        rootArr[idx * 3 + 2] = fz;
+        idsArr[idx * 2 + 0] = f;
+        idsArr[idx * 2 + 1] = p;
+      }
+    }
+    petalParts = flower.parts.filter(m => m.kind === "petal").length;
+    outerPetals = flower.parts.filter(m => m.kind === "petal" && m.ring < 2).length;
+
+    // Sprites buffer
+    const MAX_SP = 4500;
+    spriteArr = new Float32Array(MAX_SP * 8);
+    spriteBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, spriteBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, spriteArr.byteLength, gl.DYNAMIC_DRAW);
+    vaoSprite = gl.createVertexArray();
+    gl.bindVertexArray(vaoSprite);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16);
+
+    resize();
+  }
+
+  // Render targets (recreated on resize / quality change)
+  let dispW = 1280, dispH = 720, rw = 1280, rh = 720;
+  let hdrRT = null, bgRT = null, mipRT = [], blurRT = [];
+
+  function rebuildRTs() {
+    destroyRT(hdrRT); destroyRT(bgRT);
+    mipRT.forEach(destroyRT); blurRT.forEach(destroyRT);
+    hdrRT = makeRT(rw, rh, false);
+    const bw = Math.max(320, Math.round(rw * cfg.bgScale));
+    const bh = Math.max(180, Math.round(rh * cfg.bgScale));
+    bgRT = makeRT(bw, bh, false);
+    mipRT = []; blurRT = [];
+    for (let i = 1; i <= 7; i++) mipRT.push(makeRT(rw >> i, rh >> i, false));
+    for (let i = 1; i <= 6; i++) blurRT.push(makeRT(rw >> i, rh >> i, false));
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dispW = Math.max(320, Math.floor(window.innerWidth * dpr));
+    dispH = Math.max(180, Math.floor(window.innerHeight * dpr));
+    canvas.width = dispW;
+    canvas.height = dispH;
+    rw = Math.max(320, Math.round(dispW * cfg.rScale / 2) * 2);
+    rh = Math.max(180, Math.round(dispH * cfg.rScale / 2) * 2);
+    rebuildRTs();
+  }
+  window.addEventListener("resize", () => { if (cfg) resize(); });
+
+  // Interactive camera & pulse state
+  let interactive = false;
+  let introDoneHintShown = false;
+  let yaw = -0.10, el = 0.16, dist = 7.1, targetUp = 0.88;
+  let tYaw = yaw, tEl = el, tDist = dist, tUp = targetUp;
+  let mouseNX = 0, mouseNY = 0;
+  let dragging = false, lastX = 0, lastY = 0, pinchDist = 0;
+  let extraPulses = []; // user-triggered heartbeat pulse start times
+
+  function triggerPulse() {
+    extraPulses.push(worldTime);
+    if (extraPulses.length > 4) extraPulses.shift();
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!interactive) return;
+    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    canvas.classList.add("dragging");
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    mouseNX = (e.clientX / window.innerWidth) * 2 - 1;
+    mouseNY = (e.clientY / window.innerHeight) * 2 - 1;
+    if (!dragging || !interactive) return;
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    tYaw -= dx * 0.0055;
+    tEl = G.clamp(tEl + dy * 0.0045, 0.045, 1.38);
+    // lower target slightly when looking down from high above the flower
+    tUp = 0.22 + 0.68 * G.clamp(1 - (tEl - 0.14) / 0.85, 0, 1);
+  });
+  function stopDrag(e) {
+    dragging = false; canvas.classList.remove("dragging");
+    try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  }
+  canvas.addEventListener("pointerup", stopDrag);
+  canvas.addEventListener("pointercancel", stopDrag);
+  canvas.addEventListener("wheel", (e) => {
+    if (!interactive) return;
+    e.preventDefault();
+    tDist = G.clamp(tDist * Math.exp(e.deltaY * 0.0011), 1.65, 18.0);
+  }, { passive: false });
+  canvas.addEventListener("touchstart", (e) => {
+    if (!interactive || e.touches.length !== 2) return;
+    pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  }, { passive: true });
+  canvas.addEventListener("touchmove", (e) => {
+    if (!interactive || e.touches.length !== 2) return;
+    e.preventDefault();
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    if (pinchDist > 0) tDist = G.clamp(tDist * (pinchDist / d), 1.65, 18.0);
+    pinchDist = d;
+  }, { passive: false });
+  canvas.addEventListener("dblclick", () => { if (interactive) triggerPulse(); });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space") { e.preventDefault(); triggerPulse(); }
+    if (e.key === "h" || e.key === "H") { hud.classList.toggle("hidden"); titleEl.classList.toggle("hidden"); }
+    if (e.key === "r" || e.key === "R") replayIntro();
+  });
+
+  function replayIntro() {
+    worldTime = 0;
+    interactive = false;
+    introDoneHintShown = false;
+    extraPulses = [];
+    hint.classList.remove("show");
+  }
+  btnPulse.addEventListener("click", triggerPulse);
+  btnReplay.addEventListener("click", replayIntro);
+  btnQuality.addEventListener("click", () => {
+    qualityKey = qualityKey === "high" ? "smooth" : "high";
+    btnQuality.textContent = PRESETS[qualityKey].label;
+    buildSceneAssets(qualityKey);
+  });
+  btnFs.addEventListener("click", () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+    else document.exitFullscreen().catch(() => {});
+  });
+
+  // Camera math (smoothly blends intro cinematography -> interactive mouse orbit)
+  function getIntroCam(t) {
+    const elDeg = G.curve(t, [[0, 45.6], [2.5, 45.6], [6.3, 11.0], [10.5, 7.6], [16.5, 9.2]]);
+    const d = G.curve(t, [[0.6, 4.65], [2.6, 4.60], [3.7, 4.45], [6.6, 6.2], [11.0, 6.8], [16.5, 7.1]]);
+    const up = G.curve(t, [[2.7, 0.20], [6.4, 0.78], [11.0, 0.86], [16.5, 0.88]]);
+    const y = 0.14 * Math.sin(G.TAU * (t / 29.0 - 0.10)) + G.curve(t, [[2.9, 0.0], [6.4, -0.22], [11.2, 0.14], [16.5, -0.10]]);
+    return [y, elDeg * G.DEG, d, up];
+  }
+
+  function computeCamera(t) {
+    const [iy, ie, id, iu] = getIntroCam(Math.min(t, G.T_INTERACT));
+    let cy, ce, cd, cu;
+    if (!interactive) {
+      cy = iy; ce = ie; cd = id; cu = iu;
+      if (t >= G.T_INTERACT) {
+        interactive = true;
+        yaw = tYaw = iy; el = tEl = ie; dist = tDist = id; targetUp = tUp = iu;
+        if (!introDoneHintShown) {
+          introDoneHintShown = true;
+          hint.classList.add("show");
+          setTimeout(() => hint.classList.remove("show"), 6500);
+        }
+      }
+    } else {
+      yaw += (tYaw - yaw) * 0.08;
+      el += (tEl - el) * 0.08;
+      dist += (tDist - dist) * 0.09;
+      targetUp += (tUp - targetUp) * 0.08;
+      // gentle breathing parallax when not dragging
+      cy = yaw + mouseNX * 0.035;
+      ce = G.clamp(el - mouseNY * 0.022, 0.04, 1.40);
+      cd = dist;
+      cu = targetUp;
+    }
+    const q = t - G.T_HIT;
+    const jolt = q > 0 && q < 1.2 ? 0.022 * Math.exp(-q / 0.09) * Math.cos(q * 40) : 0;
+    const at = [0, cu + jolt, 0];
+    const eye = [
+      at[0] + cd * Math.sin(cy) * Math.cos(ce),
+      at[1] + cd * Math.sin(ce),
+      at[2] + cd * Math.cos(cy) * Math.cos(ce)
+    ];
+    const w = G.normalize3(G.sub3(at, eye));
+    const u = G.normalize3(G.cross3(w, [0, 1, 0]));
+    const v = G.cross3(u, w);
+    return { eye, w, u, v };
+  }
+
+  function project(p, cam) {
+    const qx = p[0] - cam.eye[0], qy = p[1] - cam.eye[1], qz = p[2] - cam.eye[2];
+    const z = qx * cam.w[0] + qy * cam.w[1] + qz * cam.w[2];
+    const asp = rw / rh;
+    const x = ((qx * cam.u[0] + qy * cam.u[1] + qz * cam.u[2]) / z / (G.TAN * asp) + 1) * rw * 0.5;
+    const y = (1 - (qx * cam.v[0] + qy * cam.v[1] + qz * cam.v[2]) / z / G.TAN - G.SHIFT) * rh * 0.5;
+    return [x, y, z];
+  }
+
+  function updatePoses(t, beat) {
+    const live = G.ease(3.5, 5.0, t);
+    for (let p = 0; p < flower.parts.length; p++) {
+      const m = flower.parts[p];
+      let R = [1, 0, 0, 0, 1, 0, 0, 0, 1], c = [0, 0, 0];
+      if (m.kind === "petal") {
+        const opened = G.ease(0.8 + 0.909 * m.ring, 3.9 + 0.5 * m.ring, t);
+        const a = ((1 - opened) * 7 + live * 0.65 * Math.sin(t * 2.0 + p * 1.7) - 1.5 * beat) * G.DEG;
+        const kx = -Math.sin(m.yaw), kz = Math.cos(m.yaw);
+        const s = Math.sin(a), co = Math.cos(a), om = 1 - co;
+        // Rodrigues rotation about horizontal axis (kx, 0, kz)
+        const r00 = co + kx * kx * om, r01 = -kz * s, r02 = kx * kz * om;
+        const r10 = kz * s, r11 = co, r12 = -kx * s;
+        const r20 = kx * kz * om, r21 = kx * s, r22 = co + kz * kz * om;
+        R = [r00, r01, r02, r10, r11, r12, r20, r21, r22];
+        // Hinge at (0, 0.03, 0)
+        c = [-r01 * 0.03, 0.03 - r11 * 0.03, -r21 * 0.03];
+      }
+      // Store transposed R & -R^T * c in 3 vec4s
+      const base = p * 12;
+      poseData[base + 0] = R[0]; poseData[base + 1] = R[3]; poseData[base + 2] = R[6]; poseData[base + 3] = -(R[0] * c[0] + R[3] * c[1] + R[6] * c[2]);
+      poseData[base + 4] = R[1]; poseData[base + 5] = R[4]; poseData[base + 6] = R[7]; poseData[base + 7] = -(R[1] * c[0] + R[4] * c[1] + R[7] * c[2]);
+      poseData[base + 8] = R[2]; poseData[base + 9] = R[5]; poseData[base + 10] = R[8]; poseData[base + 11] = -(R[2] * c[0] + R[5] * c[1] + R[8] * c[2]);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, poseTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 3, flower.parts.length, gl.RGBA, gl.FLOAT, poseData);
+  }
+
+  function gemScissor(pose, cam, opened) {
+    const cc = pose[1];
+    const r = opened > 0.05 ? 1.05 : 0.78;
+    let x0 = rw, x1 = 0, yTop = rh, yBot = 0, any = false;
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+      const p = [cc[0] + sx * r, cc[1] + sy * r, cc[2] + sz * r];
+      const pts = p[1] > 0 ? [p, [p[0], -0.04 - p[1], p[2]]] : [p];
+      for (const q of pts) {
+        const [px, py, pz] = project(q, cam);
+        if (pz <= 0.2) continue;
+        any = true;
+        if (px < x0) x0 = px; if (px > x1) x1 = px;
+        if (py < yTop) yTop = py; if (py > yBot) yBot = py;
+      }
+    }
+    if (!any) return null;
+    const pad = 26;
+    const sx = Math.max(0, Math.floor(x0) - pad);
+    const ex = Math.min(rw, Math.ceil(x1) + pad);
+    const sy = Math.max(0, rh - (Math.ceil(yBot) + pad));
+    const ey = Math.min(rh, rh - (Math.floor(yTop) - pad));
+    if (ex <= sx || ey <= sy) return null;
+    return [sx, sy, ex - sx, ey - sy];
+  }
+
+  function updateSprites(t, cam) {
+    let n = 0;
+    const MAX = spriteArr.length / 8;
+    function push(x, y, sz, rot, cr, cg, cb, al) {
+      if (n >= MAX) return;
+      const o = n * 8;
+      spriteArr[o] = x; spriteArr[o + 1] = y; spriteArr[o + 2] = sz; spriteArr[o + 3] = rot;
+      spriteArr[o + 4] = cr; spriteArr[o + 5] = cg; spriteArr[o + 6] = cb; spriteArr[o + 7] = al;
+      n++;
+    }
+    // Splash flakes at crystal impact
+    const q = t - G.T_HIT;
+    if (q >= 0 && q < 1.1) {
+      const drag = (1 - Math.exp(-2.2 * q)) / 2.2;
+      for (let i = 0; i < partsObj.spV.length; i++) {
+        const v = partsObj.spV[i];
+        const p = [v[0] * drag, v[1] * drag - 2.6 * q * q, v[2] * drag];
+        if (p[1] <= 0) continue;
+        const [x, y, z] = project(p, cam);
+        if (z > 0.3) push(x, y, (partsObj.spBig[i] ? 20 : 9) * 5 / z, partsObj.spRot[i] + 4 * q, 0.5, 0.85, 1.1, 1.1 * (1 - q / 1.1));
+      }
+    }
+    // Snowfall (continuous forever!)
+    const a = G.TAU * t / 29.0;
+    for (let i = 0; i < partsObj.snowCount; i++) {
+      const py = ((partsObj.snowPos[i * 3 + 1] - G.SNOW_TOP * t / 29.0) % G.SNOW_TOP + G.SNOW_TOP) % G.SNOW_TOP;
+      const px = partsObj.snowPos[i * 3] + partsObj.snowSway[i * 2] * Math.sin(partsObj.snowTurns[i * 2] * a + partsObj.snowPhase[i * 3]);
+      const pz = partsObj.snowPos[i * 3 + 2] + partsObj.snowSway[i * 2 + 1] * Math.sin(partsObj.snowTurns[i * 2 + 1] * a + partsObj.snowPhase[i * 3 + 1]);
+      const dx = px - cam.eye[0], dy = py - cam.eye[1], dz = pz - cam.eye[2];
+      const z = dx * cam.w[0] + dy * cam.w[1] + dz * cam.w[2];
+      if (z < 0.7) continue;
+      const asp = rw / rh;
+      const x = ((dx * cam.u[0] + dy * cam.u[1] + dz * cam.u[2]) / z / (G.TAN * asp) + 1) * rw * 0.5;
+      const y = (1 - (dx * cam.v[0] + dy * cam.v[1] + dz * cam.v[2]) / z / G.TAN - G.SHIFT) * rh * 0.5;
+      if (x < -40 || x > rw + 40 || y < -40 || y > rh + 40) continue;
+      const size = partsObj.snowSize[i] * 5 / z;
+      let al = 0.50 * G.clamp((z - 0.7) / 0.9, 0, 1) * Math.pow(G.clamp(size / 5, 0.1, 1), 1.3);
+      al *= G.clamp(py / 0.25, 0, 1) * G.clamp((G.SNOW_TOP - py) / 0.8, 0, 1);
+      if (size > 16) al *= G.clamp(1.5 - size / 60, 0.35, 1);
+      push(x, y, Math.min(size, 30), partsObj.snowPhase[i * 3 + 2] + partsObj.snowSpin[i] * a, 0.45, 0.75, 1.0, al);
+    }
+    // 140 rising golden & icy-cyan fireflies (stay alive forever!)
+    const ffEnv = G.ease(4.5, 7.2, t);
+    if (ffEnv > 0.01) {
+      for (let i = 0; i < partsObj.ffCount; i++) {
+        const py = (partsObj.ffPos[i * 3 + 1] + partsObj.ffSpd[i] * t) % 3.8;
+        const px = partsObj.ffPos[i * 3] + 0.28 * Math.sin(t * 0.65 + partsObj.ffPh[i * 2]);
+        const pz = partsObj.ffPos[i * 3 + 2] + 0.22 * Math.cos(t * 0.52 + partsObj.ffPh[i * 2 + 1]);
+        const dx = px - cam.eye[0], dy = py - cam.eye[1], dz = pz - cam.eye[2];
+        const z = dx * cam.w[0] + dy * cam.w[1] + dz * cam.w[2];
+        if (z < 0.9) continue;
+        const [x, y] = project([px, py, pz], cam);
+        if (x < -30 || x > rw + 30 || y < -30 || y > rh + 30) continue;
+        const tw = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(t * 2.4 + partsObj.ffPh[i * 2] * 3), 2);
+        const hf = G.clamp(py / 0.45, 0, 1) * G.clamp((3.8 - py) / 0.7, 0, 1);
+        push(x, y, Math.min(partsObj.ffSz[i] * 5 / z, 8.8), 0, partsObj.ffCol[i * 3], partsObj.ffCol[i * 3 + 1], partsObj.ffCol[i * 3 + 2], ffEnv * tw * hf * 0.85);
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, spriteBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, spriteArr.subarray(0, n * 8));
+    return n;
+  }
+
+  function drawIce(t, cam, mirror) {
+    const np = flower.parts.length;
+    const asp = rw / rh;
+    const visIdx = [];
+    for (let p = 0; p < np; p++) visIdx.push(p); // hero flower always
+    if (t > G.BEATS[0]) {
+      for (let f = 0; f < field.count; f++) {
+        if (field.born[f] > t) continue;
+        const qx = field.pos[f * 3] - cam.eye[0];
+        const qy = -cam.eye[1];
+        const qz = field.pos[f * 3 + 2] - cam.eye[2];
+        const zf = qx * cam.w[0] + qy * cam.w[1] + qz * cam.w[2];
+        if (zf <= -field.rad[f]) continue;
+        const xf = Math.abs(qx * cam.u[0] + qy * cam.u[1] + qz * cam.u[2]);
+        if (xf > zf * (asp * G.TAN * 1.18) + field.rad[f]) continue;
+        const cnt = f < 20 ? np : f < 75 ? petalParts : f < 150 ? outerPetals : 6;
+        const base = (f + 1) * np;
+        for (let p = 0; p < cnt; p++) visIdx.push(base + p);
+      }
+    }
+    const mirLimit = (cfg.mirrorNear + 1) * np;
+    gl.useProgram(pIce.prog);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindVertexArray(vaoIce);
+
+    for (const mir of [mirror * 1.15, 0]) {
+      const items = [];
+      for (let i = 0; i < visIdx.length; i++) {
+        const idx = visIdx[i];
+        if (mir > 0 && idx >= mirLimit) continue;
+        const rx = rootArr[idx * 3] - cam.eye[0];
+        const ry = rootArr[idx * 3 + 1] - cam.eye[1];
+        const rz = rootArr[idx * 3 + 2] - cam.eye[2];
+        const dRoot = rx * cam.w[0] + ry * cam.w[1] + rz * cam.w[2];
+        const px = whereArr[idx * 3] - cam.eye[0];
+        const py = (mir > 0 ? -whereArr[idx * 3 + 1] : whereArr[idx * 3 + 1]) - cam.eye[1];
+        const pz = whereArr[idx * 3 + 2] - cam.eye[2];
+        const dPart = px * cam.w[0] + py * cam.w[1] + pz * cam.w[2];
+        items.push([idx, -(Math.round(dRoot * 100) + G.clamp(dPart - dRoot, -2, 2))]);
+      }
+      if (!items.length) continue;
+      items.sort((a, b) => a[1] - b[1]);
+      for (let i = 0; i < items.length; i++) {
+        const idx = items[i][0];
+        ordOut[i * 2] = idsArr[idx * 2];
+        ordOut[i * 2 + 1] = idsArr[idx * 2 + 1];
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, ordBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, ordOut.subarray(0, items.length * 2));
+      gl.uniform1f(pIce.u.MIR, mir);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, iceVerts, items.length);
+    }
+    gl.blendFunc(gl.ONE, gl.ONE);
+  }
+
+  function renderFrame(t) {
+    const cam = computeCamera(t);
+    const pose = G.crystalPose(t);
+    const early = t < 6;
+
+    // Heartbeat pulse (intro beats + user-triggered pulses!)
+    let beat = 0, phase = 0;
+    let ring = 0, ringLight = 0;
+    const allBeats = G.BEATS.map((b, i) => [b, i === 0 ? 1 : i === 2 ? 52 : i === 1 ? 6 : 9, [1, 0.75, 0.75, 0.62][i]])
+      .concat(extraPulses.map(b => [b, 14, 0.92]));
+    for (const [b, accel, amp] of allBeats) {
+      if (t >= b && t < b + 0.95) {
+        const ph = (t - b) / 0.95;
+        const bt = amp * Math.min(1, (t - b) / 0.06) * (1 - G.ease(0.75, 1, ph));
+        if (bt > beat) { beat = bt; phase = ph; }
+      }
+      const s = t - b - 0.12;
+      if (s >= 0 && s < 2.8) {
+        const rVal = 0.3 + 1.1 * s + accel * s * s;
+        const lVal = amp * Math.exp(-s / 1.2) * G.ease(0, 0.25, s);
+        if (lVal > ringLight) { ring = rVal; ringLight = lVal; }
+      }
+    }
+    updatePoses(t, beat * Math.sin(Math.PI * Math.min(phase * 1.6, 1)));
+
+    const q = t - G.T_HIT;
+    const first = G.BEATS[0] + 0.1;
+    const glow = 0.5 * beat + G.curve(t, [[0, 1.0], [1.6, 0.95], [3.6, 0.85], [first, 1.15], [6.2, 0.85], [16.5, 0.88]]);
+    let frostLight = G.curve(t, [[G.T_HIT - 0.1, 0.0], [G.T_HIT, 1.0], [1.6, 0.7], [3.6, 0.8], [first, 1.1], [6.0, 0.7], [16.5, 0.72]]);
+    if (q > 0) frostLight += 1.6 * Math.exp(-q / 0.16);
+    const frostTip = G.curve(t, [[1.0, 1.0], [2.6, 0.0]]);
+
+    const x = early ? G.ease(0.6, 1.6, t) : 1.0;
+    const heart = [
+      pose[1][0] * (1 - x) + G.HEART[0] * x,
+      pose[1][1] * (1 - x) + G.HEART[1] * x,
+      pose[1][2] * (1 - x) + G.HEART[2] * x,
+    ];
+    const opened = early ? 1 - Math.pow(1 - G.clamp((t - G.OPEN0) / (G.OPEN1 - G.OPEN0), 0, 1), 2.2) : 0;
+    const shardIce = early ? 1 - G.ease(1.15, 1.75, t) : -1;
+    const solid = early ? 0.75 - 1.5 * G.ease(G.OPEN0 - 0.06, 1.0, t) : -0.75;
+
+    const aurora = G.curve(t, [[G.BEATS[1] + 0.1, 0.0], [G.BEATS[1] + 1.5, 1.0]]);
+    const night = 0.35 + 0.65 * G.curve(t, [[3.4, 0.0], [5.4, 0.55], [G.BEATS[1] + 1.3, 1.0]]);
+    const ws = t - G.T_LIGHT;
+    const win = ws < 0 ? 0 : (1 - Math.exp(-ws / 0.07)) * (1 + 0.9 * Math.exp(-ws / 0.28));
+    const spill = early ? (1 - 0.45 * G.ease(0.7, 2.6, t)) * (1 - G.ease(3.0, 5.0, t)) : 0;
+    const mirror = G.curve(t, [[3.2, 0.17], [6.2, 0.42]]);
+    const grow = G.grown(t);
+    const asp = rw / rh;
+    const CR = [pose[0][0], pose[0][3], pose[0][6], pose[0][1], pose[0][4], pose[0][7], pose[0][2], pose[0][5], pose[0][8]];
+
+    // 1. World backdrop (scaled buffer -> HDR)
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bgRT.fb);
+    gl.viewport(0, 0, bgRT.w, bgRT.h);
+    gl.useProgram(pWorld.prog);
+    bindTex(2, hgtRT.tex); gl.uniform1i(pWorld.u.HGT_TEX, 2);
+    bindTex(3, vorRT.tex); gl.uniform1i(pWorld.u.VOR_TEX, 3);
+    gl.uniform3fv(pWorld.u.EYE, cam.eye);
+    gl.uniform3fv(pWorld.u.CW_, cam.w);
+    gl.uniform3fv(pWorld.u.CU, cam.u);
+    gl.uniform3fv(pWorld.u.CV, cam.v);
+    gl.uniform3fv(pWorld.u.CC, pose[1]);
+    gl.uniform2f(pWorld.u.RES, bgRT.w, bgRT.h);
+    gl.uniform1f(pWorld.u.ASP, asp); gl.uniform1f(pWorld.u.TF, G.TAN); gl.uniform1f(pWorld.u.SHY, G.SHIFT);
+    gl.uniform1f(pWorld.u.A, aurora); gl.uniform1f(pWorld.u.LOW, night); gl.uniform1f(pWorld.u.LP, G.TAU * t / 29.0);
+    gl.uniform1f(pWorld.u.RING, ring); gl.uniform1f(pWorld.u.RA, ringLight);
+    gl.uniform1f(pWorld.u.T, t); gl.uniform1f(pWorld.u.WARM, win); gl.uniform1f(pWorld.u.GLOW, spill);
+    gl.uniform1f(pWorld.u.BA, beat);
+    drawQuad();
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, hdrRT.fb);
+    gl.viewport(0, 0, rw, rh);
+    gl.useProgram(pQuad.prog);
+    bindTex(0, bgRT.tex); gl.uniform1i(pQuad.u.S, 0);
+    drawQuad();
+
+    // 2. Ray-traced crystal (tight scissor box, only during crystal intro!)
+    if (t < 1.85) {
+      const box = gemScissor(pose, cam, opened);
+      if (box) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(box[0], box[1], box[2], box[3]);
+        gl.useProgram(pGem.prog);
+        gl.uniform4fv(pGem.u.SH, G.computeShards(opened, flower.aims));
+        gl.uniform3fv(pGem.u.EYE, cam.eye);
+        gl.uniform3fv(pGem.u.CW_, cam.w);
+        gl.uniform3fv(pGem.u.CU, cam.u);
+        gl.uniform3fv(pGem.u.CV, cam.v);
+        gl.uniform3fv(pGem.u.CC, pose[1]);
+        gl.uniformMatrix3fv(pGem.u.CR, false, CR);
+        gl.uniform1f(pGem.u.ASP, asp); gl.uniform1f(pGem.u.TF, G.TAN); gl.uniform1f(pGem.u.SHY, G.SHIFT);
+        gl.uniform1f(pGem.u.HI, 1.0); gl.uniform1f(pGem.u.SOL, solid);
+        gl.uniform1f(pGem.u.MK, 0.30); gl.uniform1f(pGem.u.SA, shardIce);
+        drawQuad();
+        gl.disable(gl.SCISSOR_TEST);
+      }
+    }
+
+    // 3. Branching frost
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(pFrost.prog);
+    gl.uniform3fv(pFrost.u.EYE, cam.eye); gl.uniform3fv(pFrost.u.CW_, cam.w);
+    gl.uniform3fv(pFrost.u.CU, cam.u); gl.uniform3fv(pFrost.u.CV, cam.v);
+    gl.uniform1f(pFrost.u.ASP, asp); gl.uniform1f(pFrost.u.TF, G.TAN); gl.uniform1f(pFrost.u.SHY, G.SHIFT);
+    gl.uniform1f(pFrost.u.GT, G.frostReach(t, G.T_HIT)); gl.uniform1f(pFrost.u.GI, frostLight);
+    gl.uniform1f(pFrost.u.FG, frostTip); gl.uniform1f(pFrost.u.BA, beat); gl.uniform1f(pFrost.u.PH, phase);
+    gl.bindVertexArray(vaoFrost);
+    gl.drawArrays(gl.POINTS, 0, frostCount);
+
+    // 4. Translucent frosted ice petals (hero + 336 field flowers)
+    if (t > 0.7) {
+      gl.useProgram(pIce.prog);
+      bindTex(0, trisTex); gl.uniform1i(pIce.u.T_TRIS, 0);
+      bindTex(1, poseTex); gl.uniform1i(pIce.u.T_POSE, 1);
+      bindTex(2, fieldTex); gl.uniform1i(pIce.u.T_FIELD, 2);
+      bindTex(3, partsTex); gl.uniform1i(pIce.u.T_PARTS, 3);
+      gl.uniform3fv(pIce.u.EYE, cam.eye); gl.uniform3fv(pIce.u.CW_, cam.w);
+      gl.uniform3fv(pIce.u.CU, cam.u); gl.uniform3fv(pIce.u.CV, cam.v); gl.uniform3fv(pIce.u.HP, heart);
+      gl.uniform1f(pIce.u.ASP, asp); gl.uniform1f(pIce.u.TF, G.TAN); gl.uniform1f(pIce.u.SHY, G.SHIFT);
+      gl.uniform1f(pIce.u.T, t); gl.uniform1f(pIce.u.GROW, grow);
+      gl.uniform1f(pIce.u.BA, beat); gl.uniform1f(pIce.u.PH, phase); gl.uniform1f(pIce.u.HI, glow);
+      gl.uniform1f(pIce.u.RING, ring); gl.uniform1f(pIce.u.A, aurora); gl.uniform1f(pIce.u.LOW, night);
+      drawIce(t, cam, mirror);
+    }
+
+    // 5. Shimmering ice grains (crystal dust, hero flower, 336 field flowers)
+    gl.useProgram(pGrain.prog);
+    bindTex(1, poseTex); gl.uniform1i(pGrain.u.T_POSE, 1);
+    bindTex(2, fieldTex); gl.uniform1i(pGrain.u.T_FIELD, 2);
+    gl.uniform3fv(pGrain.u.EYE, cam.eye); gl.uniform3fv(pGrain.u.CW_, cam.w);
+    gl.uniform3fv(pGrain.u.CU, cam.u); gl.uniform3fv(pGrain.u.CV, cam.v);
+    gl.uniform3fv(pGrain.u.HP, heart); gl.uniform3fv(pGrain.u.CC, pose[1]);
+    gl.uniformMatrix3fv(pGrain.u.CR, false, CR);
+    gl.uniform1f(pGrain.u.ASP, asp); gl.uniform1f(pGrain.u.TF, G.TAN); gl.uniform1f(pGrain.u.SHY, G.SHIFT);
+    gl.uniform1f(pGrain.u.T, t); gl.uniform1f(pGrain.u.GROW, grow);
+    gl.uniform1f(pGrain.u.BA, beat); gl.uniform1f(pGrain.u.PH, phase); gl.uniform1f(pGrain.u.HI, glow);
+    gl.uniform1f(pGrain.u.RING, ringLight > 0.015 ? ring : -50);
+    gl.uniform1f(pGrain.u.SOL, solid); gl.uniform1f(pGrain.u.OPN, opened);
+    gl.uniform1f(pGrain.u.GAIN, cfg.gain); gl.uniform1f(pGrain.u.PSIZE, cfg.ps);
+
+    const dim = G.curve(t, [[3.9, 1.0], [6.2, 0.66]]);
+    gl.bindVertexArray(vaoGrain);
+    for (const [mode, on] of [[0, t < 1.7], [1, t > 0.62]]) {
+      if (!on) continue;
+      gl.uniform1i(pGrain.u.MODE, mode);
+      gl.uniform1f(pGrain.u.WGT, dim);
+      for (const mir of [0, mirror]) {
+        gl.uniform1f(pGrain.u.MIR, mir);
+        gl.drawArrays(gl.POINTS, 0, grains.totalGrains);
+      }
+    }
+    if (t > G.BEATS[0]) {
+      gl.bindVertexArray(vaoField);
+      gl.uniform1i(pGrain.u.MODE, 2);
+      let firstIdx = 0;
+      for (let tier = 0; tier < cfg.field.length; tier++) {
+        const [num, nVerts] = cfg.field[tier];
+        const count = Math.min(num, field.count - firstIdx);
+        gl.uniform1i(pGrain.u.BASE, firstIdx);
+        gl.uniform1f(pGrain.u.WGT, grains.totalGrains / nVerts);
+        const mirs = tier === 0 ? [0, mirror] : [0];
+        for (const mir of mirs) {
+          gl.uniform1f(pGrain.u.MIR, mir);
+          gl.drawArraysInstanced(gl.POINTS, 0, nVerts, count);
+        }
+        firstIdx += count;
+      }
+    }
+
+    // 6. Snowflakes, impact splash & rising golden/cyan fireflies
+    const spN = updateSprites(t, cam);
+    if (spN > 0) {
+      gl.useProgram(pSprite.prog);
+      gl.uniform2f(pSprite.u.RES, rw, rh);
+      gl.bindVertexArray(vaoSprite);
+      gl.drawArrays(gl.POINTS, 0, spN);
+    }
+
+    // 7. HDR Bloom + filmic tone mapping directly to canvas
+    gl.disable(gl.BLEND);
+    let src = hdrRT;
+    gl.useProgram(pDown.prog);
+    gl.uniform1i(pDown.u.S, 0);
+    for (let i = 0; i < mipRT.length; i++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, mipRT[i].fb);
+      gl.viewport(0, 0, mipRT[i].w, mipRT[i].h);
+      bindTex(0, src.tex);
+      drawQuad();
+      src = mipRT[i];
+    }
+    gl.useProgram(pUp.prog);
+    gl.uniform1i(pUp.u.S, 0); gl.uniform1i(pUp.u.B, 1); gl.uniform1f(pUp.u.K, 0.62);
+    for (let i = 5; i >= 0; i--) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, blurRT[i].fb);
+      gl.viewport(0, 0, blurRT[i].w, blurRT[i].h);
+      bindTex(0, src.tex);
+      bindTex(1, mipRT[i].tex);
+      drawQuad();
+      src = blurRT[i];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, dispW, dispH);
+    gl.useProgram(pFinal.prog);
+    bindTex(0, hdrRT.tex); gl.uniform1i(pFinal.u.S, 0);
+    bindTex(1, src.tex); gl.uniform1i(pFinal.u.B, 1);
+    drawQuad();
+  }
+
+  // Boot!
+  let worldTime = 0;
+  let lastNow = 0, fpsTimer = 0, fpsCount = 0;
+  try {
+    buildSceneAssets(qualityKey);
+    loader.classList.add("hidden");
+    lastNow = performance.now();
+    fpsTimer = lastNow;
+    function tick(now) {
+      const dt = Math.min(0.05, (now - lastNow) / 1000);
+      lastNow = now;
+      worldTime += dt;
+      renderFrame(worldTime);
+      fpsCount++;
+      if (now - fpsTimer >= 1000) {
+        badge.textContent = `${Math.round(fpsCount * 1000 / (now - fpsTimer))} FPS`;
+        fpsTimer = now; fpsCount = 0;
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  } catch (err) {
+    console.error(err);
+    showErr(err.message || String(err));
+  }
+})();
