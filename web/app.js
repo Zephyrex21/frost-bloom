@@ -57,6 +57,9 @@
 
   const canvas = document.getElementById("gl");
   const loader = document.getElementById("loader");
+  const loaderFx = document.getElementById("loaderFx");
+  const loaderBarFill = document.getElementById("loaderBarFill");
+  const loaderStep = document.getElementById("loaderStep");
   const hint = document.getElementById("hint");
   const hud = document.getElementById("hud");
   const titleEl = document.getElementById("title");
@@ -137,7 +140,63 @@
     sz: 5.5 + (i % 4) * 1.35,
   }));
 
+  // Interactive 2D frost-sparkle loader overlay (runs smoothly at 60 FPS while WebGL2 warms up)
+  let loaderAlive = true;
+  const loaderSparks = [];
+  if (loaderFx) {
+    const lctx = loaderFx.getContext("2d");
+    const resizeFx = () => {
+      loaderFx.width = window.innerWidth;
+      loaderFx.height = window.innerHeight;
+    };
+    resizeFx();
+    window.addEventListener("resize", resizeFx);
+    const ambient = Array.from({ length: 42 }, () => ({
+      x: Math.random() * window.innerWidth,
+      y: Math.random() * window.innerHeight,
+      r: 1.0 + Math.random() * 2.2,
+      vy: 0.25 + Math.random() * 0.55,
+      vx: (Math.random() - 0.5) * 0.3,
+      a: 0.25 + Math.random() * 0.55,
+    }));
+    const addBurst = (x, y, count) => {
+      for (let i = 0; i < count; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 0.6 + Math.random() * 2.4;
+        loaderSparks.push({ x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 1.0, r: 1.4 + Math.random() * 2.2 });
+      }
+      if (loaderSparks.length > 140) loaderSparks.splice(0, loaderSparks.length - 140);
+    };
+    loader.addEventListener("pointermove", (e) => addBurst(e.clientX, e.clientY, 2));
+    loader.addEventListener("pointerdown", (e) => addBurst(e.clientX, e.clientY, 14));
+    (function drawLoaderFx() {
+      if (!loaderAlive) return;
+      const w = loaderFx.width, h = loaderFx.height;
+      lctx.clearRect(0, 0, w, h);
+      for (let i = 0; i < ambient.length; i++) {
+        const m = ambient[i];
+        m.y += m.vy; m.x += m.vx;
+        if (m.y > h + 6) { m.y = -6; m.x = Math.random() * w; }
+        lctx.fillStyle = `rgba(170, 225, 255, ${m.a * 0.65})`;
+        lctx.beginPath(); lctx.arc(m.x, m.y, m.r, 0, Math.PI * 2); lctx.fill();
+      }
+      for (let i = loaderSparks.length - 1; i >= 0; i--) {
+        const sp = loaderSparks[i];
+        sp.x += sp.vx; sp.y += sp.vy; sp.vx *= 0.96; sp.vy *= 0.96; sp.life -= 0.025;
+        if (sp.life <= 0) { loaderSparks.splice(i, 1); continue; }
+        lctx.fillStyle = `rgba(195, 238, 255, ${sp.life * 0.85})`;
+        lctx.beginPath(); lctx.arc(sp.x, sp.y, sp.r * sp.life, 0, Math.PI * 2); lctx.fill();
+      }
+      requestAnimationFrame(drawLoaderFx);
+    })();
+  }
+  function setLoadProgress(pct, msg) {
+    if (loaderBarFill) loaderBarFill.style.width = pct + "%";
+    if (loaderStep) loaderStep.textContent = msg;
+  }
+
   function showErr(msg) {
+    loaderAlive = false;
     loader.classList.add("hidden");
     errEl.style.display = "flex";
     errEl.innerHTML = `<div><h2 style="margin-bottom:10px;font-weight:500;">WebGL2 Required</h2><p style="color:#a9c2e0;font-size:14px;">${msg}</p></div>`;
@@ -172,34 +231,35 @@
   }
   syncQualityUI();
 
-  function compileShader(type, src) {
-    const sh = gl.createShader(type);
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      const log = gl.getShaderInfoLog(sh);
-      console.error(log, src.slice(0, 600));
-      throw new Error(log);
-    }
-    return sh;
-  }
-  function makeProgram(vsSrc, fsSrc, attribs) {
+  // Deferred-check program builder: lets KHR_parallel_shader_compile run across threads!
+  const extParallel = gl.getExtension("KHR_parallel_shader_compile");
+  function queueProgram(vsSrc, fsSrc, attribs) {
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, vsSrc); gl.compileShader(vs);
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, fsSrc); gl.compileShader(fs);
     const p = gl.createProgram();
-    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
-    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+    gl.attachShader(p, vs); gl.attachShader(p, fs);
     if (attribs) attribs.forEach(([name, loc]) => gl.bindAttribLocation(p, loc, name));
     gl.linkProgram(p);
+    return { prog: p, vs, fs, u: {} };
+  }
+  function finishProgram(rec) {
+    const p = rec.prog;
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(p));
+      const vsLog = gl.getShaderInfoLog(rec.vs) || "";
+      const fsLog = gl.getShaderInfoLog(rec.fs) || "";
+      const pgLog = gl.getProgramInfoLog(p) || "";
+      throw new Error(`${pgLog}\n${vsLog}\n${fsLog}`);
     }
-    const locs = {};
+    gl.deleteShader(rec.vs); gl.deleteShader(rec.fs);
     const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
     for (let i = 0; i < nu; i++) {
       const info = gl.getActiveUniform(p, i);
-      locs[info.name] = gl.getUniformLocation(p, info.name);
-      if (info.name.endsWith("[0]")) locs[info.name.slice(0, -3)] = locs[info.name];
+      rec.u[info.name] = gl.getUniformLocation(p, info.name);
+      if (info.name.endsWith("[0]")) rec.u[info.name.slice(0, -3)] = rec.u[info.name];
     }
-    return { prog: p, u: locs };
+    return rec;
   }
 
   function makeDataTex(w, h, data) {
@@ -251,81 +311,16 @@
     gl.bindTexture(gl.TEXTURE_2D, tex);
   }
 
-  // Compile all programs once
-  const pQuad = makeProgram(S.QUAD_VS, S.COPY_FS);
-  const pBakeHgt = makeProgram(S.QUAD_VS, S.BAKE_HGT_FS);
-  const pBakeHgtMax = makeProgram(S.QUAD_VS, S.BAKE_HGT_MAX_FS);
-  const pBakeVor = makeProgram(S.QUAD_VS, S.BAKE_VOR_FS);
-  const pWorld = makeProgram(S.QUAD_VS, S.WORLD_FS);
-  const pGem = makeProgram(S.QUAD_VS, S.makeGemFS(G.NP, G.NS));
-  const pGrain = makeProgram(S.makeGrainVS(G.NP), S.GRAIN_FS, [["a", 0], ["b", 1], ["c", 2], ["e", 3], ["n1", 4], ["n2", 5]]);
-  const pField = makeProgram(S.FIELD_GRAIN_VS, S.GRAIN_FS, [["a", 0], ["b", 1], ["e", 2], ["n1", 3], ["fIdx", 4]]);
-  const pFrost = makeProgram(S.FROST_VS, S.GRAIN_FS, [["a", 0]]);
-  const pSprite = makeProgram(S.SPRITE_VS, S.SPRITE_FS, [["a", 0], ["b", 1]]);
-  const pIce = makeProgram(S.ICE_VS, S.ICE_FS, [["ord", 0]]);
-  const pDown = makeProgram(S.QUAD_VS, S.DOWN_FS);
-  const pUp = makeProgram(S.QUAD_VS, S.UP_FS);
-  const pFinal = makeProgram(S.QUAD_VS, S.FINAL_FS);
-
-  // Bind static sampler units once at startup
-  gl.useProgram(pQuad.prog); gl.uniform1i(pQuad.u.S, 0);
-  gl.useProgram(pBakeHgtMax.prog); gl.uniform1i(pBakeHgtMax.u.S, 0);
-  gl.useProgram(pWorld.prog); gl.uniform1i(pWorld.u.HGT_TEX, 2); gl.uniform1i(pWorld.u.VOR_TEX, 3);
-  gl.useProgram(pIce.prog);
-  gl.uniform1i(pIce.u.T_TRIS, 0); gl.uniform1i(pIce.u.T_FIELD, 2); gl.uniform1i(pIce.u.T_PARTS, 3);
-  gl.useProgram(pField.prog); gl.uniform1i(pField.u.T_FIELD, 2);
-  gl.useProgram(pDown.prog); gl.uniform1i(pDown.u.S, 0);
-  gl.useProgram(pUp.prog); gl.uniform1i(pUp.u.S, 0); gl.uniform1i(pUp.u.B, 1);
-  gl.useProgram(pFinal.prog); gl.uniform1i(pFinal.u.S, 0); gl.uniform1i(pFinal.u.B, 1);
+  // Program handles + shared GPU assets (populated asynchronously in boot() so loader never freezes!)
+  let pQuad, pBakeHgt, pBakeHgtMax, pBakeVor, pWorld, pGem, pGrain, pField, pFrost, pSprite, pIce, pDown, pUp, pFinal;
   const crFlat = new Float32Array(9);
-
   const emptyVao = gl.createVertexArray();
   function drawQuad() {
     gl.bindVertexArray(emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-
-  // Upload crystal body planes once
-  const bodyFlat = new Float32Array(G.NP * 4);
-  for (let i = 0; i < G.NP; i++) bodyFlat.set(G.BODY[i], i * 4);
-  gl.useProgram(pGem.prog);
-  gl.uniform4fv(pGem.u.PL, bodyFlat);
-  gl.useProgram(pGrain.prog);
-  gl.uniform4fv(pGrain.u.PL, bodyFlat);
-
-  // Pre-bake mountain heightmap (+ conservative 9x9 max height in G) & tileable Voronoi cracks once
-  const hgtRawRT = makeRT(512, 512, false);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRawRT.fb);
-  gl.viewport(0, 0, 512, 512);
-  gl.disable(gl.BLEND);
-  gl.useProgram(pBakeHgt.prog);
-  drawQuad();
-
-  const hgtRT = makeRT(512, 512, false);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRT.fb);
-  gl.viewport(0, 0, 512, 512);
-  gl.useProgram(pBakeHgtMax.prog);
-  bindTex(0, hgtRawRT.tex);
-  drawQuad();
-  destroyRT(hgtRawRT);
-
-  const vorRT = makeRT(512, 512, true);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, vorRT.fb);
-  gl.viewport(0, 0, 512, 512);
-  gl.useProgram(pBakeVor.prog);
-  drawQuad();
-
-  // Build shared Flower mesh once (RGBA16F T_TRIS = 2x less BW!)
-  const flower = G.buildFlower(21);
-  const maxTriCount = Math.max(...flower.parts.map(m => m.count));
-  const iceVerts = maxTriCount * 3;
-  const trisTex = makeDataTexHalf(9, flower.tris.length, flower.triTexData);
-  const partsData = new Float32Array(flower.parts.length * 4);
-  flower.parts.forEach((m, i) => {
-    partsData[i * 4] = m.first; partsData[i * 4 + 1] = m.count; partsData[i * 4 + 2] = m.born; partsData[i * 4 + 3] = m.free;
-  });
-  const partsTex = makeDataTex(flower.parts.length, 1, partsData);
-  const poseData = new Float32Array(flower.parts.length * 3 * 4);
+  let hgtRT = null, vorRT = null;
+  let flower = null, maxTriCount = 0, iceVerts = 0, trisTex = null, partsTex = null, poseData = null;
 
   // Dynamic preset scene data
   let cfg, grains, frostCount, field, partsObj;
@@ -598,7 +593,9 @@
   window.addEventListener("keydown", (e) => {
     if (e.code === "Space") { e.preventDefault(); triggerPulse(); }
     if (e.key === "h" || e.key === "H") {
-      hud.classList.toggle("hidden"); titleEl.classList.toggle("hidden"); drawer.classList.remove("open");
+      hud.classList.toggle("hidden"); titleEl.classList.toggle("hidden");
+      btnPulse.classList.toggle("hidden"); btnReplay.classList.toggle("hidden");
+      drawer.classList.remove("open");
     }
     if (e.key === "r" || e.key === "R") replayIntro();
   });
@@ -1370,37 +1367,117 @@
     drawQuad();
   }
 
-  // Non-blocking boot so the loader paints immediately and never stalls the tab
+  // Non-blocking staged boot: interactive loader animates at 60 FPS while shaders & geometry prepare!
   let worldTime = 0;
   let lastNow = 0, fpsTimer = 0, fpsCount = 0;
-  const loadTxt = loader.querySelector("p");
-  if (loadTxt) loadTxt.textContent = "Awakening Frost Bloom";
-  requestAnimationFrame(() => {
-    setTimeout(() => {
-      try {
-        buildSceneAssets(qualityKey);
-        loader.classList.add("hidden");
-        lastNow = performance.now();
-        fpsTimer = lastNow;
-        function tick(now) {
-          const dt = Math.min(0.05, (now - lastNow) / 1000);
-          lastNow = now;
-          worldTime += dt;
-          for (const r of ripples) if (r.active) { r.age += dt; if (r.age > 4.2) r.active = 0; }
-          for (const w of wishes) if (w.active) { w.u += dt / 1.35; if (w.u > 1.0) w.active = 0; }
-          renderFrame(worldTime);
-          fpsCount++;
-          if (now - fpsTimer >= 1000) {
-            badge.textContent = `${Math.round(fpsCount * 1000 / (now - fpsTimer))} FPS`;
-            fpsTimer = now; fpsCount = 0;
-          }
-          requestAnimationFrame(tick);
+  const nextFrame = () => new Promise(res => requestAnimationFrame(() => setTimeout(res, 0)));
+
+  (async function boot() {
+    try {
+      setLoadProgress(12, "Compiling shaders in parallel\u2026");
+      await nextFrame();
+      pQuad = queueProgram(S.QUAD_VS, S.COPY_FS);
+      pBakeHgt = queueProgram(S.QUAD_VS, S.BAKE_HGT_FS);
+      pBakeHgtMax = queueProgram(S.QUAD_VS, S.BAKE_HGT_MAX_FS);
+      pBakeVor = queueProgram(S.QUAD_VS, S.BAKE_VOR_FS);
+      pWorld = queueProgram(S.QUAD_VS, S.WORLD_FS);
+      pGem = queueProgram(S.QUAD_VS, S.makeGemFS(G.NP, G.NS));
+      pGrain = queueProgram(S.makeGrainVS(G.NP), S.GRAIN_FS, [["a", 0], ["b", 1], ["c", 2], ["e", 3], ["n1", 4], ["n2", 5]]);
+      pField = queueProgram(S.FIELD_GRAIN_VS, S.GRAIN_FS, [["a", 0], ["b", 1], ["e", 2], ["n1", 3], ["fIdx", 4]]);
+      pFrost = queueProgram(S.FROST_VS, S.GRAIN_FS, [["a", 0]]);
+      pSprite = queueProgram(S.SPRITE_VS, S.SPRITE_FS, [["a", 0], ["b", 1]]);
+      pIce = queueProgram(S.ICE_VS, S.ICE_FS, [["ord", 0]]);
+      pDown = queueProgram(S.QUAD_VS, S.DOWN_FS);
+      pUp = queueProgram(S.QUAD_VS, S.UP_FS);
+      pFinal = queueProgram(S.QUAD_VS, S.FINAL_FS);
+
+      const allProgs = [pQuad, pBakeHgt, pBakeHgtMax, pBakeVor, pWorld, pGem, pGrain, pField, pFrost, pSprite, pIce, pDown, pUp, pFinal];
+      if (extParallel) {
+        let waits = 0;
+        while (waits < 90 && allProgs.some(r => !gl.getProgramParameter(r.prog, extParallel.COMPLETION_STATUS_KHR))) {
+          waits++;
+          await nextFrame();
+        }
+      } else {
+        await nextFrame();
+      }
+      setLoadProgress(38, "Linking GPU pipelines\u2026");
+      await nextFrame();
+      allProgs.forEach(finishProgram);
+
+      gl.useProgram(pQuad.prog); gl.uniform1i(pQuad.u.S, 0);
+      gl.useProgram(pBakeHgtMax.prog); gl.uniform1i(pBakeHgtMax.u.S, 0);
+      gl.useProgram(pWorld.prog); gl.uniform1i(pWorld.u.HGT_TEX, 2); gl.uniform1i(pWorld.u.VOR_TEX, 3);
+      gl.useProgram(pIce.prog);
+      gl.uniform1i(pIce.u.T_TRIS, 0); gl.uniform1i(pIce.u.T_FIELD, 2); gl.uniform1i(pIce.u.T_PARTS, 3);
+      gl.useProgram(pField.prog); gl.uniform1i(pField.u.T_FIELD, 2);
+      gl.useProgram(pDown.prog); gl.uniform1i(pDown.u.S, 0);
+      gl.useProgram(pUp.prog); gl.uniform1i(pUp.u.S, 0); gl.uniform1i(pUp.u.B, 1);
+      gl.useProgram(pFinal.prog); gl.uniform1i(pFinal.u.S, 0); gl.uniform1i(pFinal.u.B, 1);
+
+      const bodyFlat = new Float32Array(G.NP * 4);
+      for (let i = 0; i < G.NP; i++) bodyFlat.set(G.BODY[i], i * 4);
+      gl.useProgram(pGem.prog); gl.uniform4fv(pGem.u.PL, bodyFlat);
+      gl.useProgram(pGrain.prog); gl.uniform4fv(pGrain.u.PL, bodyFlat);
+
+      setLoadProgress(60, "Sculpting frosted petals & crystal heart\u2026");
+      await nextFrame();
+      const hgtRawRT = makeRT(512, 512, false);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRawRT.fb);
+      gl.viewport(0, 0, 512, 512);
+      gl.disable(gl.BLEND);
+      gl.useProgram(pBakeHgt.prog); drawQuad();
+
+      hgtRT = makeRT(512, 512, false);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRT.fb);
+      gl.viewport(0, 0, 512, 512);
+      gl.useProgram(pBakeHgtMax.prog); bindTex(0, hgtRawRT.tex); drawQuad();
+      destroyRT(hgtRawRT);
+
+      vorRT = makeRT(512, 512, true);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, vorRT.fb);
+      gl.viewport(0, 0, 512, 512);
+      gl.useProgram(pBakeVor.prog); drawQuad();
+
+      flower = G.buildFlower(21);
+      maxTriCount = Math.max(...flower.parts.map(m => m.count));
+      iceVerts = maxTriCount * 3;
+      trisTex = makeDataTexHalf(9, flower.tris.length, flower.triTexData);
+      const partsData = new Float32Array(flower.parts.length * 4);
+      flower.parts.forEach((m, i) => {
+        partsData[i * 4] = m.first; partsData[i * 4 + 1] = m.count; partsData[i * 4 + 2] = m.born; partsData[i * 4 + 3] = m.free;
+      });
+      partsTex = makeDataTex(flower.parts.length, 1, partsData);
+      poseData = new Float32Array(flower.parts.length * 3 * 4);
+
+      setLoadProgress(84, "Planting the 360\u00b0 pond & starlight\u2026");
+      await nextFrame();
+      buildSceneAssets(qualityKey);
+
+      setLoadProgress(100, "Ready \u2014 entering the winter lake");
+      renderFrame(0);
+      loader.classList.add("hidden");
+      setTimeout(() => { loaderAlive = false; }, 900);
+      lastNow = performance.now();
+      fpsTimer = lastNow;
+      function tick(now) {
+        const dt = Math.min(0.05, (now - lastNow) / 1000);
+        lastNow = now;
+        worldTime += dt;
+        for (const r of ripples) if (r.active) { r.age += dt; if (r.age > 4.2) r.active = 0; }
+        for (const w of wishes) if (w.active) { w.u += dt / 1.35; if (w.u > 1.0) w.active = 0; }
+        renderFrame(worldTime);
+        fpsCount++;
+        if (now - fpsTimer >= 1000) {
+          badge.textContent = `${Math.round(fpsCount * 1000 / (now - fpsTimer))} FPS`;
+          fpsTimer = now; fpsCount = 0;
         }
         requestAnimationFrame(tick);
-      } catch (err) {
-        console.error(err);
-        showErr(err.message || String(err));
       }
-    }, 0);
-  });
+      requestAnimationFrame(tick);
+    } catch (err) {
+      console.error(err);
+      showErr(err.message || String(err));
+    }
+  })();
 })();

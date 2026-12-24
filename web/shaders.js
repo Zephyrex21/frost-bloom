@@ -63,8 +63,8 @@ void main() {
     vec2 t = 1. / vec2(textureSize(S, 0));
     float h = texture(S, uv).r;
     float mx = h;
-    for (int y = -4; y <= 4; y++) {
-        for (int x = -4; x <= 4; x++) {
+    for (int y = -4; y <= 4; y += 2) {
+        for (int x = -4; x <= 4; x += 2) {
             mx = max(mx, texture(S, uv + vec2(x, y) * t).r);
         }
     }
