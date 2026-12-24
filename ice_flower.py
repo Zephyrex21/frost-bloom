@@ -94,21 +94,27 @@ def unit(v):
 
 def curve(t, *kv):
     """smooth curve through (time, value) keys that never overshoots (monotone Hermite)"""
-    x, y = np.array(kv, float).T
-    if not x[0] < t < x[-1]:
-        return float(y[0 if t <= x[0] else -1])
-    h = np.diff(x)
-    d = np.diff(y) / h
-    p = np.maximum(d[:-1] * d[1:], 0)
-    q = d[:-1] + d[1:] + (p == 0)
-    m = np.zeros(len(x))
-    m[1:-1] = 2 * p / q
-    i = np.searchsorted(x, t, "right") - 1
-    s = (t - x[i]) / h[i]
-    u, v = m[i] * h[i], m[i + 1] * h[i]
-    e = y[i + 1] - y[i]
-    r = u + v - 2 * e
-    return float(y[i] + s * (u + s * (e - u - r + s * r)))
+    n = len(kv)
+    if t <= kv[0][0]:
+        return float(kv[0][1])
+    if t >= kv[n - 1][0]:
+        return float(kv[n - 1][1])
+    h = [kv[i + 1][0] - kv[i][0] for i in range(n - 1)]
+    d = [(kv[i + 1][1] - kv[i][1]) / h[i] for i in range(n - 1)]
+    m = [0.0] * n
+    for i in range(1, n - 1):
+        p = d[i - 1] * d[i]
+        if p > 0.0:
+            m[i] = 2.0 * p / (d[i - 1] + d[i])
+    i = 0
+    while i < n - 2 and t >= kv[i + 1][0]:
+        i += 1
+    s = (t - kv[i][0]) / h[i]
+    hi = h[i]
+    u, v = m[i] * hi, m[i + 1] * hi
+    e = kv[i + 1][1] - kv[i][1]
+    r = u + v - 2.0 * e
+    return float(kv[i][1] + s * (u + s * (e - u - r + s * r)))
 
 
 # --------------------------------------------------------------- timeline
@@ -205,7 +211,10 @@ class Flower:
                 a, b, c = (q[i] for i in t)
                 s = (st[a][0] + st[b][0] + st[c][0]) / 3
                 k = -1 if np.dot(n, outward((P[a] + P[b] + P[c]) / 3, s)) < 0 else 1
-                out.append([*P[a], 0, *P[b], tone, *P[c], hot, *(k * n), 0, *st[a], *st[b], *st[c], front, 0,
+                kn = k * n
+                if np.dot(np.cross(P[b] - P[a], P[c] - P[a]), kn) < 0:
+                    b, c = c, b
+                out.append([*P[a], 0, *P[b], tone, *P[c], hot, *kn, 0, *st[a], *st[b], *st[c], front, 0,
                             *(k * smooth[a]), 0, *(k * smooth[b]), 0, *(k * smooth[c]), 0])
         return out
 
@@ -542,7 +551,9 @@ def make_field():
     R = np.hypot(P[:, 0], P[:, 1])
     born = wave(R, BEATS[0] + .12) + g.uniform(0, .12, len(P))
     free = 9.35 + HOLD + .75 * (1 - R / R.max()) + g.uniform(0, .25, len(P))
-    return np.column_stack([P, born, free, g.random(len(P)), np.zeros(len(P))]).astype("f4"), order
+    turns = P[:, 3].copy()
+    P[:, 3] = np.cos(turns)
+    return np.column_stack([P, born, free, g.random(len(P)), np.sin(turns)]).astype("f4"), order
 
 
 class Flakes:
@@ -633,29 +644,22 @@ void main() {
 }
 '''
 
-# Grains. MODE 0: crystal, 1: main flower, 2: the field.
-# a: place on the flower and part | b: (along, across) on the petal, two random numbers
-# c: place on the crystal and rank | e: is it the heart, when it dissolves, when it grows
+# Grains for crystal (MODE 0) and main flower (MODE 1).
+# Field flowers use dedicated slim FIELD_GRAIN_VS (no PL[30], no hidden(), 36% smaller vertex stride).
 GRAIN_VS = '''#version 430
 in vec4 a;
 in vec4 b;
 in vec4 c;
 in vec4 e;
-layout(std430, binding = 3) buffer B3 {
-    vec4 M[];
-};
+in vec3 n1;
+in vec3 n2;
+uniform vec4 uPose[84];
 uniform vec3 EYE, CW_, CU, CV, HP, CC;
 uniform mat3 CR;
 uniform float T, GROW, BA, PH, HI, ASP, TF, SHY, MIR;
-in vec3 n1;
-in vec3 n2;
-layout(std430, binding = 4) buffer B4 {
-    vec4 F[];
-};
-uniform int MODE, BASE;
-uniform float RING, WGT, SOL, OPN, GAIN, PSIZE, TFREE, TGATHER;
+uniform int MODE;
+uniform float WGT, SOL, OPN, GAIN, PSIZE, TFREE, TGATHER;
 uniform vec4 PL[@NP@];
-// is the grain behind the crystal body, seen from the camera
 float hidden(vec3 p) {
     vec3 e = transpose(CR)*(EYE-CC), d = p-e;
     float a = 0., b = 1.;
@@ -667,12 +671,15 @@ float hidden(vec3 p) {
     return smoothstep(.0, .004, min(b, .997)-a);
 }
 const vec3 KEY = normalize(vec3(-.55, .75, .50));
-// every grain is a tiny mirror
+const vec3 RIM_L = vec3(.75, .35, -.55);
+float pow64(float x) { x *= x; x *= x; x *= x; x *= x; x *= x; return x * x; }
 vec3 shine(vec3 C, vec3 N, vec3 P, float k) {
     vec3 v = normalize(EYE-P);
-    float f = 1.-abs(dot(N, v)), g = pow(abs(dot(N, normalize(v+KEY))), 70.),
-        h = pow(abs(dot(N, normalize(v+vec3(.75, .35, -.55)))), 50.);
-    vec3 L = C*(.62+1.25*f*f)*mix(vec3(1), vec3(1.18, .84, 1.22), f*f*f*.7);
+    float f = 1.-abs(dot(N, v)), f2 = f*f;
+    float g = pow64(abs(dot(N, normalize(v+KEY))));
+    float h0 = abs(dot(N, normalize(v+RIM_L)));
+    float h = h0*h0; h *= h; h *= h; h *= h; h = h*h*h*h0;
+    vec3 L = C*(.62+1.25*f2)*mix(vec3(1), vec3(1.18, .84, 1.22), f2*f*.7);
     L += (g*vec3(.55, .95, 1.2)+h*vec3(.45, .40, 1.1)*.8)*.075;
     return mix(C, L, k);
 }
@@ -680,90 +687,71 @@ out vec3 col;
 const float PI = 3.14159265;
 void main() {
     bool hot = e.x>.5;
-    vec3 g = CR*c.xyz+CC, ice = (hot ? vec3(1.6, .80, .34)*.062*(.45+.55*HI) : vec3(.27, .70, 1.16)*.0185);
-    if (!hot) ice = mix(ice*.9, shine(ice, CR*normalize(n2), g, 1.), .8)*length(n2);
-    float ax = length(c.xz), sd = smoothstep(.10, -.06, c.y-SOL);
-    bool fr = length(n2)>.9;
     bool early = T<6.;
-    if (hot) ice *= 1.-sd;
-    else ice *= fr ? .42 : mix(1.15, .10, sd);
-    if (!hot && sd>0. && MIR == 0.) ice *= 1.-.86*sd*hidden(c.xyz);
-    float rk = hot ? c.w : .10+.40*(c.y/1.22+.5)+.85*max(ax-.20, 0.)+.16*b.w+(fr ? .12 : 0.);
-    if (hot) {
-        float w = abs(fract(atan(c.z, c.x)/6.2831853*6.)-.5)*2.;
-        ice *= .10+1.05*exp(-pow((w-1.)/.13, 2.))+.42*exp(-pow(w/.10, 2.))+.75*exp(-pow((c.y+.16)/.09, 2.));
-    }
-    // the shell of the crystal scatters as ice dust
-    if (early && OPN>0. && !hot) {
-        vec3 j = vec3(sin(b.z*91.7), cos(b.w*77.3), sin((b.z+b.w)*53.1)), u = normalize(vec3(c.x, .12, c.z));
-        float st = .10+18.*pow(fract(b.z*37.17+b.w*11.3), 24.);
-        g += (CR*u*(.10+.30*b.z)+j*.07+vec3(0, .10*b.w, 0))*OPN;
-        ice *= (ax>.215 || fr ? 1.-smoothstep(0., .18, OPN) : 1.)*mix(1., st, smoothstep(0., .35, OPN))
-            *(1.-smoothstep(.35, 1., OPN));
-    }
-    float PS = PSIZE;
-    vec3 P = g, C = ice;
-    if (MODE == 0 && hot && T>.62) {
-        gl_Position = vec4(9.);
-        gl_PointSize = 0.;
-        return;
-    }
-    if (MODE >= 1) {
-        float gw = GROW, TT = T, wt = 1., ba = BA, ph = PH, hi = HI;
-        vec3 hp = HP, tint = vec3(1);
-        vec4 f0 = vec4(0, 0, 1, 0), f1 = vec4(0);
-        if (MODE == 2) {
-            int k = BASE+gl_InstanceID;
-            f0 = F[k*2];
-            f1 = F[k*2+1];
-            float x = (T-f1.x)/1.75;
-            if (x<0. || T-f1.y>5.4) {
-                gl_Position = vec4(9.);
-                gl_PointSize = 0.;
-                return;
-            }
-            x = min(x, 1.);
-            gw = 2.25*x*(1.6-.6*x);
-            TT = T-f1.y+TFREE;
-            hp = vec3(0, .24, 0);
-            ba = 0.;
-            hi = .95;
-            tint = mix(vec3(.76, 1.02, 1.10), vec3(1.04, .98, 1.06), f1.z);
-            wt = WGT;
+    vec3 P = vec3(0), C = vec3(0), g = vec3(0), ice = vec3(0);
+    float ax = 0., sd = 0., rk = 0.;
+    bool fr = false;
+    if (MODE == 0 || (early && hot) || T > TGATHER - .1) {
+        if (MODE == 0 && hot && T>.62) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+        ax = length(c.xz);
+        fr = length(n2)>.9;
+        rk = hot ? c.w : .10+.40*(c.y/1.22+.5)+.85*max(ax-.20, 0.)+.16*b.w+(fr ? .12 : 0.);
+        g = CR*c.xyz+CC;
+        ice = (hot ? vec3(1.6, .80, .34)*.062*(.45+.55*HI) : vec3(.27, .70, 1.16)*.0185);
+        if (!hot) ice = mix(ice*.9, shine(ice, CR*normalize(n2), g, 1.), .8)*length(n2);
+        sd = smoothstep(.10, -.06, c.y-SOL);
+        if (hot) ice *= 1.-sd;
+        else ice *= fr ? .42 : mix(1.15, .10, sd);
+        if (!hot && sd>0. && MIR == 0.) ice *= 1.-.86*sd*hidden(c.xyz);
+        if (hot) {
+            float w = abs(fract(atan(c.z, c.x)/6.2831853*6.)-.5)*2.;
+            float e1 = (w-1.)/.13, e2 = w/.10, e3 = (c.y+.16)/.09;
+            ice *= .10+1.05*exp(-e1*e1)+.42*exp(-e2*e2)+.75*exp(-e3*e3);
         }
+        if (early && OPN>0. && !hot) {
+            vec3 j = vec3(sin(b.z*91.7), cos(b.w*77.3), sin((b.z+b.w)*53.1)), u = normalize(vec3(c.x, .12, c.z));
+            float f24 = fract(b.z*37.17+b.w*11.3);
+            f24 *= f24; f24 *= f24; f24 *= f24; f24 = f24*f24*f24;
+            float st = .10+18.*f24;
+            g += (CR*u*(.10+.30*b.z)+j*.07+vec3(0, .10*b.w, 0))*OPN;
+            ice *= (ax>.215 || fr ? 1.-smoothstep(0., .18, OPN) : 1.)*mix(1., st, smoothstep(0., .35, OPN))
+                *(1.-smoothstep(.35, 1., OPN));
+        }
+        P = g; C = ice;
+    }
+    if (MODE == 1) {
         int p = int(a.w);
-        vec3 q = a.xyz-vec3(M[p*3].w, M[p*3+1].w, M[p*3+2].w);
-        q = q.x*M[p*3].xyz+q.y*M[p*3+1].xyz+q.z*M[p*3+2].xyz;
+        vec4 m0 = uPose[p*3], m1 = uPose[p*3+1], m2 = uPose[p*3+2];
+        vec3 q = a.xyz-vec3(m0.w, m1.w, m2.w);
+        q = q.x*m0.xyz+q.y*m1.xyz+q.z*m2.xyz;
         float s = b.x, u = abs(b.y), left, B = 0.;
-        float r = length(q-hp);
-        vec3 N = n1.x*M[p*3].xyz+n1.y*M[p*3+1].xyz+n1.z*M[p*3+2].xyz;
-        if (hot && MODE == 1 && early) {
+        float r = length(q-HP);
+        vec3 N = n1.x*m0.xyz+n1.y*m1.xyz+n1.z*m2.xyz;
+        if (hot && early) {
             left = 1.;
-            C = vec3(1.6, .80, .34)*.034*hi;
+            C = vec3(1.6, .80, .34)*.034*HI;
         } else if (hot) {
-            left = gw-e.z-s;
-            C = vec3(1.6, .80, .34)*.034*hi;
+            left = GROW-e.z-s;
+            C = vec3(1.6, .80, .34)*.034*HI;
         } else {
-            // ribs and rim of a petal grow ahead of the area between them
             float near = min(u, min(abs(u-.55), .5));
-            left = gw-e.z-(.72*s+.55*near);
-            float rib = exp(-near*near/.0013), rim = exp(-(1.-u)*(1.-u)/.0036)+exp(-(1.-s)*(1.-s)/.0025),
-                wm = exp(-r*r/.050);
-            B = .075+.80*rib+1.75*rim+2.2*exp(-max(left, 0.)/.03);
+            left = GROW-e.z-(.72*s+.55*near);
+            if (left<0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+            float um = 1.-u, sm = 1.-s;
+            float rib = exp(-near*near*769.23), rim = exp(-um*um*277.78)+exp(-sm*sm*400.),
+                wm = exp(-r*r*20.);
+            B = .075+.80*rib+1.75*rim+2.2*exp(-left*33.33);
             C = mix(mix(vec3(.07, .24, .98), vec3(.40, .84, 1.12), s), vec3(1.5, .66, .25)*.75, wm)*B
-                *(1.+.55*hi*exp(-r/.35))*.27;
+                *(1.+.55*HI*exp(-r*2.857))*.27;
         }
-        if (left<0.) {
-            gl_Position = vec4(9.);
-            gl_PointSize = 0.;
-            return;
+        if (left<0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+        if (BA>.001) {
+            float eb = (r-PH*1.55)/.14;
+            float sh = BA*exp(-eb*eb);
+            q += normalize(q-HP+1e-4)*sh*.030;
+            C *= 1.+1.5*sh;
         }
-        // the heartbeat walks through the petals
-        float sh = ba*exp(-pow((r-ph*1.55)/.14, 2.));
-        q += normalize(q-hp+1e-4)*sh*.030;
-        C *= 1.+1.5*sh;
-        // dissolving: a grain drifts off a little and hangs there
-        float age = TT-e.y, solid = 1.-clamp(age/.3, 0., 1.);
+        float age = T-e.y, solid = 1.-clamp(age/.3, 0., 1.);
         if (age>0.) {
             float k = 1.-exp(-age/.30);
             vec3 o = q-vec3(0, .15, 0);
@@ -775,92 +763,174 @@ void main() {
             C = mix(C, loose, k)*(1.+1.6*exp(-age/.07));
         }
         P = q;
-        C *= hot && early && MODE == 1 ? 1.-smoothstep(2.3, 3.1, T) : smoothstep(0., .12, age);
-        if (MODE == 2) {
-            float cy = cos(f0.w), sy = sin(f0.w);
-            mat3 Y = mat3(cy, 0, -sy, 0, 1, 0, sy, 0, cy);
-            P = Y*q*f0.z+vec3(f0.x, 0, f0.y);
-            N = Y*N;
-            float R = length(f0.xy);
-            float gap = exp(-f0.x*f0.x/1.1)*exp(-max(-f0.y-2., 0.)/5.);
-            C *= tint*mix(.60, .40, smoothstep(4., 22., R))*(1.-.62*gap)*(1.+(T>7.6 ? .9 : 2.)
-                *exp(-pow((R-RING)/(.5+.10*R), 2.)));
-            if (age>0.) {
-                P += vec3(sin(age*1.3+b.z*20.)*.10*age, (.16+.46*b.w)*(age-(1.-exp(-1.3*age))/1.3),
-                    cos(age*1.1+b.w*20.)*.10*age);
-                float life = 2.5+2.7*fract(b.z*7.31+b.w*3.17);
-                C *= (1.15+.55*exp(-age/.35))*(1.-smoothstep(life-1.3, life, age));
-                float big = step(.62, fract(b.z*13.7+b.w*5.1)), lo = min(age/.8, 1.);
-                C *= mix(1., big*1.55, lo);
-                PS = mix(PSIZE, PSIZE*1.55, lo*big);
-            }
-            float zz = dot(P-EYE, CW_);
-            if (zz<.8) {
-                gl_Position = vec4(9.);
-                gl_PointSize = 0.;
-                return;
-            }
-            wt *= f0.z*f0.z*17./(zz*zz);
-            C *= wt*exp(-max(zz-7., 0.)/20.)*smoothstep(.8, 3.2, zz);
-            if (!hot) C = mix(C, shine(C/max(wt, 1e-3), N, P, solid)*wt, .8*step(zz, 14.));
-        } else {
-            C *= pow(WGT, 1.6)*GAIN;
-            if (!hot) C = shine(C, N, P, solid);
-        }
-        if (MODE == 1 && early && hot) {
+        C *= hot && early ? 1.-smoothstep(2.3, 3.1, T) : smoothstep(0., .12, age);
+        C *= pow(WGT, 1.6)*GAIN;
+        if (!hot) C = shine(C, N, P, solid);
+        if (early && hot) {
             float k = smoothstep(1.25+.5*b.w, 2.35+.6*b.w, T);
             P = mix(g, q, k);
             C = mix(ice*(1.15+.35*sin(T*5.)), C, k);
         }
-        // gathering: around the axis, layer by layer, to its place on the crystal
-        float t1 = mix(TGATHER+1.3, TGATHER+2.95, rk)-.25*b.z, t0 = max(TGATHER+.45*b.w, t1-1.35-.35*b.w),
-            x = clamp((T-t0)/(t1-t0), 0., 1.);
-        if (MODE == 1 && x>0.) {
-            float k = x*x*x*(x*(6.*x-15.)+10.);
-            vec3 A = q-CC, G = g-CC;
-            float ra = length(A.xz), rb = length(G.xz), fa = atan(A.z, A.x), fb = atan(G.z, G.x);
-            float f = fa+(mod(fb-fa+PI, 2.*PI)-PI)*k+1.1*sin(PI*k), R = mix(ra, rb, k);
-            P = vec3(CC.x+R*cos(f), mix(q.y, g.y, k), CC.z+R*sin(f));
-            if (x >= 1.) {
-                if (!hot && sd > .95 && MIR == 0. && hidden(c.xyz) > .95) {
-                    gl_Position = vec4(9.);
-                    gl_PointSize = 0.;
-                    return;
+        if (T > TGATHER - .1) {
+            float t1 = mix(TGATHER+1.3, TGATHER+2.95, rk)-.25*b.z, t0 = max(TGATHER+.45*b.w, t1-1.35-.35*b.w),
+                x = clamp((T-t0)/(t1-t0), 0., 1.);
+            if (x>0.) {
+                float k = x*x*x*(x*(6.*x-15.)+10.);
+                vec3 A = q-CC, G = g-CC;
+                float ra = length(A.xz), rb = length(G.xz), fa = atan(A.z, A.x), fb = atan(G.z, G.x);
+                float f = fa+(mod(fb-fa+PI, 2.*PI)-PI)*k+1.1*sin(PI*k), R = mix(ra, rb, k);
+                P = vec3(CC.x+R*cos(f), mix(q.y, g.y, k), CC.z+R*sin(f));
+                if (x >= 1.) {
+                    if (!hot && sd > .95 && MIR == 0. && hidden(c.xyz) > .95) {
+                        gl_Position = vec4(9.); gl_PointSize = 0.; return;
+                    }
+                    P = g;
                 }
-                P = g;
+                float ex = (x-1.)/.05;
+                C = mix(C, ice, smoothstep(.72, 1., x))*(1.+.9*exp(-ex*ex)*step(x, .9999));
             }
-            C = mix(C, ice, smoothstep(.72, 1., x))*(1.+.9*exp(-pow((x-1.)/.05, 2.))*step(x, .9999));
         }
     }
-    if (P.y<-.02) {
-        gl_Position = vec4(9.);
-        gl_PointSize = 0.;
-        return;
-    }
+    if (P.y<-.02) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    if (MODE == 0) C *= GAIN;
     if (MIR>0.) {
         P.y = -.04-P.y;
         P.xz += (b.zw-.5)*.035*(-P.y);
-        C *= MIR*exp(P.y*(MODE == 2 ? .4 : .75));
+        C *= MIR*exp(P.y*.75);
     }
+    if (C.r+C.g+C.b < .0004) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
     vec3 d = P-EYE;
     float z = dot(d, CW_);
     float x = dot(d, CU)/(ASP*TF);
-    if (z < .35 || abs(x) > z*1.12) {
-        gl_Position = vec4(9.);
-        gl_PointSize = 0.;
-        return;
-    }
+    if (z < .35 || abs(x) > z*1.12) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
     gl_Position = vec4(x/z, dot(d, CV)/z/TF+SHY, 0, 1);
     if (MODE == 0 && !hot && sd > .95 && MIR == 0. && hidden(c.xyz) > .95) {
-        gl_Position = vec4(9.);
-        gl_PointSize = 0.;
-        return;
+        gl_Position = vec4(9.); gl_PointSize = 0.; return;
     }
-    if (MODE == 0) C *= GAIN;
-    gl_PointSize = PS;
+    gl_PointSize = PSIZE;
     col = C;
 }
 '''.replace("@NP@", str(NP))
+
+# Dedicated slim vertex shader strictly for field flowers (MODE 2):
+# Zero PL[30], zero hidden(), zero cos/sin, 56-byte vertex stride, uPose constant cache!
+FIELD_GRAIN_VS = '''#version 430
+in vec4 a;
+in vec4 b;
+in vec3 e;
+in vec3 n1;
+layout(std430, binding = 4) buffer B4 {
+    vec4 F[];
+};
+uniform vec4 uPose[84];
+uniform vec3 EYE, CW_, CU, CV;
+uniform float T, ASP, TF, SHY, MIR, RING, WGT, PSIZE, TFREE;
+uniform int BASE;
+const vec3 KEY = normalize(vec3(-.55, .75, .50));
+const vec3 RIM_L = vec3(.75, .35, -.55);
+float pow64(float x) { x *= x; x *= x; x *= x; x *= x; x *= x; return x * x; }
+vec3 shine(vec3 C, vec3 N, vec3 P, float k) {
+    vec3 v = normalize(EYE-P);
+    float f = 1.-abs(dot(N, v)), f2 = f*f;
+    float g = pow64(abs(dot(N, normalize(v+KEY))));
+    float h0 = abs(dot(N, normalize(v+RIM_L)));
+    float h = h0*h0; h *= h; h *= h; h *= h; h = h*h*h*h0;
+    vec3 L = C*(.62+1.25*f2)*mix(vec3(1), vec3(1.18, .84, 1.22), f2*f*.7);
+    L += (g*vec3(.55, .95, 1.2)+h*vec3(.45, .40, 1.1)*.8)*.075;
+    return mix(C, L, k);
+}
+out vec3 col;
+void main() {
+    int k = BASE+gl_InstanceID;
+    vec4 f0 = F[k*2];
+    vec3 fRoot = vec3(f0.x, .2, f0.y) - EYE;
+    float fz = dot(fRoot, CW_);
+    if (fz < -.8 || abs(dot(fRoot, CU)) / (ASP * TF) > max(fz, .5) * 1.18 + f0.z * 1.65) {
+        gl_Position = vec4(9.); gl_PointSize = 0.; return;
+    }
+    vec4 f1 = F[k*2+1];
+    float x = (T-f1.x)/1.75;
+    if (x<0. || T-f1.y>5.4 || T-f1.y+TFREE-e.y<=0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    x = min(x, 1.);
+    float gw = 2.25*x*(1.6-.6*x);
+    bool hot = e.x>.5;
+    int p = int(a.w);
+    vec4 m0 = uPose[p*3], m1 = uPose[p*3+1], m2 = uPose[p*3+2];
+    vec3 q = a.xyz-vec3(m0.w, m1.w, m2.w);
+    q = q.x*m0.xyz+q.y*m1.xyz+q.z*m2.xyz;
+    float s = b.x, u = abs(b.y), left, B = 0.;
+    float r = length(q-vec3(0, .24, 0));
+    vec3 C;
+    if (hot) {
+        left = gw-e.z-s;
+        if (left<0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+        C = vec3(1.6, .80, .34)*.0323;
+    } else {
+        float near = min(u, min(abs(u-.55), .5));
+        left = gw-e.z-(.72*s+.55*near);
+        if (left<0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+        float um = 1.-u, sm = 1.-s;
+        float rib = exp(-near*near*769.23), rim = exp(-um*um*277.78)+exp(-sm*sm*400.),
+            wm = exp(-r*r*20.);
+        B = .075+.80*rib+1.75*rim+2.2*exp(-left*33.33);
+        C = mix(mix(vec3(.07, .24, .98), vec3(.40, .84, 1.12), s), vec3(1.5, .66, .25)*.75, wm)*B
+            *(1.+.5225*exp(-r*2.857))*.27;
+    }
+    float PS = PSIZE;
+    float age = T - f1.y + TFREE - e.y, solid = 1. - clamp(age / .3, 0., 1.);
+    if (age <= 0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    if (age>0.) {
+        float kk = 1.-exp(-age/.30);
+        vec3 o = q-vec3(0, .15, 0);
+        vec3 j = vec3(sin(b.z*91.7), cos(b.w*77.3), sin((b.z+b.w)*53.1));
+        q += kk*(o*.045+vec3(0, .025, 0)+j*(.010+.045*b.z*b.z*b.z));
+        float star = .035+30.*pow(fract(b.z*37.17+b.w*11.3), 48.);
+        vec3 loose = hot ? C*star*1.6 : star*mix(vec3(.16, .42, 1.05), vec3(.62, .92, 1.12), b.w)
+            *(.030+.20*min(B, 1.6)*.62);
+        C = mix(C, loose, kk)*(1.+1.6*exp(-age/.07));
+    }
+    C *= smoothstep(0., .12, age);
+    float cy = f0.w, sy = f1.w;
+    mat3 Y = mat3(cy, 0, -sy, 0, 1, 0, sy, 0, cy);
+    vec3 P = Y*q*f0.z+vec3(f0.x, 0, f0.y);
+    float R = length(f0.xy);
+    float gap = exp(-f0.x*f0.x/1.1)*exp(-max(-f0.y-2., 0.)/5.);
+    vec3 tint = mix(vec3(.76, 1.02, 1.10), vec3(1.04, .98, 1.06), f1.z);
+    float rw_ = RING > 0. ? (R-RING)/(.5+.10*R) : 99.;
+    C *= tint*mix(.60, .40, smoothstep(4., 22., R))*(1.-.62*gap)*(1.+(T>7.6 ? .9 : 2.)*exp(-rw_*rw_));
+    if (age>0.) {
+        P += vec3(sin(age*1.3+b.z*20.)*.10*age, (.16+.46*b.w)*(age-(1.-exp(-1.3*age))/1.3),
+            cos(age*1.1+b.w*20.)*.10*age);
+        float life = 2.5+2.7*fract(b.z*7.31+b.w*3.17);
+        C *= (1.15+.55*exp(-age/.35))*(1.-smoothstep(life-1.3, life, age));
+        float big = step(.62, fract(b.z*13.7+b.w*5.1)), lo = min(age/.8, 1.);
+        C *= mix(1., big*1.55, lo);
+        PS = mix(PSIZE, PSIZE*1.55, lo*big);
+    }
+    if (P.y<-.02) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    float zz = dot(P-EYE, CW_);
+    if (zz<.8) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    float wt = WGT*f0.z*f0.z*17./(zz*zz)*exp(-max(zz-7., 0.)/20.)*smoothstep(.8, 3.2, zz);
+    if (!hot && zz < 14.) {
+        vec3 N = Y*(n1.x*m0.xyz+n1.y*m1.xyz+n1.z*m2.xyz);
+        C = mix(C, shine(C, N, P, solid), .8);
+    }
+    C *= wt;
+    if (MIR>0.) {
+        P.y = -.04-P.y;
+        P.xz += (b.zw-.5)*.035*(-P.y);
+        C *= MIR*exp(P.y*.4);
+    }
+    if (C.r+C.g+C.b < .0004) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    vec3 d = P-EYE;
+    float z = dot(d, CW_);
+    float xp = dot(d, CU)/(ASP*TF);
+    if (z < .35 || abs(xp) > z*1.12) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    gl_Position = vec4(xp/z, dot(d, CV)/z/TF+SHY, 0, 1);
+    gl_PointSize = PS;
+    col = C;
+}
+'''
 
 GRAIN_FS = '''#version 430
 in vec3 col;
@@ -892,6 +962,72 @@ void main() {
     float z = dot(d, CW_);
     gl_Position = vec4(dot(d, CU)/z/(ASP*TF), dot(d, CV)/z/TF+SHY, 0, 1);
     gl_PointSize = 5.;
+}
+'''
+
+SNOW_VS = '''#version 430
+in vec3 p0;
+in vec4 s0;   // size, phaseX, phaseY, phaseZ
+in vec4 s1;   // swayX, swayY, turnX, turnY
+in float spin;
+uniform vec3 EYE, CW_, CU, CV;
+uniform vec2 RES;
+uniform float T, TEND, TOP, ASP, TF, SHY;
+out vec3 col;
+flat out vec2 k;
+void main() {
+    float a = 6.2831853 * T / TEND;
+    float py = mod(p0.y - TOP * T / TEND, TOP);
+    if (py < 0.) py += TOP;
+    vec3 p = vec3(p0.x + s1.x * sin(s1.z * a + s0.y), py, p0.z + s1.y * sin(s1.w * a + s0.z));
+    vec3 d = p - EYE;
+    float z = dot(d, CW_);
+    if (z <= .7) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    float x = ((dot(d, CU) / z) / (ASP * TF) + 1.) * (RES.x * .5);
+    float y = (1. - (dot(d, CV) / z) / TF - SHY) * (RES.y * .5);
+    if (x < -40. || x > RES.x + 40. || y < -40. || y > RES.y + 40.) {
+        gl_Position = vec4(9.); gl_PointSize = 0.; return;
+    }
+    float size = s0.x * 5. / z;
+    float al = .50 * clamp((z - .7) / .9, 0., 1.) * pow(clamp(size / 5., .10, 1.), 1.3);
+    al *= clamp(py / .25, 0., 1.) * clamp((TOP - py) / .8, 0., 1.);
+    if (size > 16.) al *= clamp(1.5 - size / 60., .35, 1.);
+    float sz = min(size, 30.);
+    gl_Position = vec4(x / (RES.x * .5) - 1., 1. - y / (RES.y * .5), 0., 1.);
+    gl_PointSize = sz < 9. ? max(sz, 2.5) + 1. : sz + 2.;
+    k = vec2(s0.w + spin * a, sz);
+    col = vec3(.45, .75, 1.) * al;
+}
+'''
+
+FF_VS = '''#version 430
+in vec4 p0;   // x, y, z, spd
+in vec3 s0;   // ph0, ph1, size
+in vec3 fc;   // color
+uniform vec3 EYE, CW_, CU, CV;
+uniform vec2 RES;
+uniform float T, ENV, ASP, TF, SHY;
+out vec3 col;
+flat out vec2 k;
+void main() {
+    float py = mod(p0.y + p0.w * T, 3.8);
+    vec3 p = vec3(p0.x + .28 * sin(T * .65 + s0.x), py, p0.z + .22 * cos(T * .52 + s0.y));
+    vec3 d = p - EYE;
+    float z = dot(d, CW_);
+    if (z <= .9) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    float x = ((dot(d, CU) / z) / (ASP * TF) + 1.) * (RES.x * .5);
+    float y = (1. - (dot(d, CV) / z) / TF - SHY) * (RES.y * .5);
+    if (x < -30. || x > RES.x + 30. || y < -30. || y > RES.y + 30.) {
+        gl_Position = vec4(9.); gl_PointSize = 0.; return;
+    }
+    float s = .5 + .5 * sin(T * 2.4 + s0.x * 3.);
+    float tw = .35 + .65 * s * s;
+    float hf = clamp(py / .45, 0., 1.) * clamp((3.8 - py) / .7, 0., 1.);
+    float sz = min(s0.z * 5. / z, 8.8);
+    gl_Position = vec4(x / (RES.x * .5) - 1., 1. - y / (RES.y * .5), 0., 1.);
+    gl_PointSize = max(sz, 2.5) + 1.;
+    k = vec2(0., sz);
+    col = fc * (ENV * tw * hf * .85);
 }
 '''
 
@@ -943,9 +1079,6 @@ struct Tri {
 layout(std430, binding = 0) buffer B0 {
     Tri TR[];
 };
-layout(std430, binding = 3) buffer B3 {
-    vec4 M[];
-};
 layout(std430, binding = 4) buffer B4 {
     vec4 F[];
 };
@@ -955,6 +1088,7 @@ layout(std430, binding = 5) buffer B5 {
 layout(std430, binding = 6) buffer B6 {
     vec4 PT[];
 };
+uniform vec4 uPose[84];
 uniform vec3 EYE, CW_, CU, CV, HP;
 uniform float ASP, TF, SHY, T, GROW, BA, PH, HI, MIR, RING, TFREE;
 uniform int FIRST;
@@ -969,22 +1103,13 @@ void main() {
     int k = gl_VertexID/3, v = gl_VertexID%3;
     gl_Position = vec4(9, 9, 9, 1);
     if (float(k) >= pp.y) return;
-    Tri t = TR[int(pp.x)+k];
-    vec3 x = v == 0 ? t.a.xyz : v == 1 ? t.b.xyz : t.c.xyz, n = v == 0 ? t.na.xyz : v == 1
-        ? t.nb.xyz : t.nc.xyz;
-    su = v == 0 ? t.st.xy : v == 1 ? t.st.zw : t.s2.xy;
-    int p = o.y;
-    vec3 a = M[p*3].xyz, b = M[p*3+1].xyz, c = M[p*3+2].xyz, q = x-vec3(M[p*3].w, M[p*3+1].w, M[p*3+2].w);
-    q = q.x*a+q.y*b+q.z*c;
-    n = n.x*a+n.y*b+n.z*c;
-    vec3 nf = t.n.x*a+t.n.y*b+t.n.z*c;
-    bool hot = t.c.w>.5;
+    vec4 f0 = vec4(0, 0, 1, 1), f1 = vec4(0);
     float gw = GROW, TT = T, hi = HI, ba = BA;
     vec3 hp = HP;
     lit = vec4(1, 1, 1, -99);
     // x < 0 is the main flower, otherwise a flower of the field
     if (o.x >= 0) {
-        vec4 f1 = F[o.x*2+1];
+        f1 = F[o.x*2+1];
         float w = (T-f1.x)/1.75;
         if (w<0. || T-f1.y>3.) return;
         w = min(w, 1.);
@@ -994,20 +1119,36 @@ void main() {
         ba = 0.;
         hi = .95;
     }
-    float r = length(q-hp), sh = ba*exp(-pow((r-PH*1.55)/.14, 2.));
+    Tri t = TR[int(pp.x)+k];
+    vec3 x = v == 0 ? t.a.xyz : v == 1 ? t.b.xyz : t.c.xyz, n = v == 0 ? t.na.xyz : v == 1
+        ? t.nb.xyz : t.nc.xyz;
+    su = v == 0 ? t.st.xy : v == 1 ? t.st.zw : t.s2.xy;
+    int p = o.y;
+    vec4 m0 = uPose[p*3], m1 = uPose[p*3+1], m2 = uPose[p*3+2];
+    vec3 a = m0.xyz, b = m1.xyz, c = m2.xyz, q = x-vec3(m0.w, m1.w, m2.w);
+    q = q.x*a+q.y*b+q.z*c;
+    n = n.x*a+n.y*b+n.z*c;
+    vec3 nf = t.n.x*a+t.n.y*b+t.n.z*c;
+    bool hot = p >= 17;
+    float r = length(q-hp);
     Q = q;
-    q += normalize(q-hp+1e-4)*sh*.030;
+    if (ba > .001) {
+        float eb = (r-PH*1.55)/.14;
+        float sh = ba*exp(-eb*eb);
+        q += normalize(q-hp+1e-4)*sh*.030;
+    }
     inf = vec4(gw-pp.z, TT-TFREE-pp.w, hot ? 1. : 0., hi);
     if (o.x >= 0) {
-        vec4 f0 = F[o.x*2], f1 = F[o.x*2+1];
-        float cy = cos(f0.w), sy = sin(f0.w);
+        f0 = F[o.x*2];
+        float cy = f0.w, sy = f1.w;
         mat3 Y = mat3(cy, 0, -sy, 0, 1, 0, sy, 0, cy);
         q = Y*q*f0.z+vec3(f0.x, 0, f0.y);
         n = Y*n;
         nf = Y*nf;
         float R = length(f0.xy), gap = exp(-f0.x*f0.x/1.1)*exp(-max(-f0.y-2., 0.)/5.);
+        float rw_ = RING > 0. ? (R-RING)/(.5+.10*R) : 99.;
         lit = vec4(mix(vec3(.76, 1.0, 1.08), vec3(1.0, .98, 1.04), f1.z)*mix(.80, .50, smoothstep(4., 22., R))
-            *(1.-.45*gap)*(1.+(T>7.6 ? .7 : 1.3)*exp(-pow((R-RING)/(.5+.10*R), 2.))), clamp((RING-R)/(.5+.10*R),
+            *(1.-.45*gap)*(1.+(T>7.6 ? .7 : 1.3)*exp(-rw_*rw_)), clamp((RING-R)/(.5+.10*R),
             -50., 50.));
     }
     P = q;
@@ -1379,47 +1520,52 @@ void main() {
 WORLD = '''#version 430
 in vec2 uv;
 uniform vec3 EYE, CW_, CU, CV, CC;
-uniform float ASP, TF, SHY, A, LP, RING, RA, LOW, T, WARM, GLOW, BA;
+uniform vec2 AU_Q;
+uniform float ASP, TF, SHY, A, RING, RA, LOW, T, WARM, GLOW, BA, MET_ON;
 uniform vec2 RES;
 uniform sampler2D HGT_TEX, VOR_TEX;
 out vec4 o;
 @NOISE@
-// curtains with a sharp lower edge and subtle magenta fringe; LP makes one full turn per loop
-vec3 aurora(vec3 d) {
+// curtains with a sharp lower edge and subtle magenta fringe; AU_Q = (cos(LP), sin(LP))
+vec3 aurora(vec3 d, float az, float st) {
+    float y = d.y;
+    if (y < -.02 || y > .64) return vec3(0);
     vec3 s = vec3(0);
-    float az = atan(d.x, -d.z), y = d.y;
-    vec2 q = vec2(cos(LP), sin(LP));
+    vec2 q = AU_Q;
     float pulse = 1. + .22 * BA;
     for (int i = 0; i<3; i++) {
         float n = float(i), a = az*(1.+.25*n)+n*1.7;
         float b = .125+.045*n+(.034+.01*n)*sin(a*5.2+q.x*.55+n*2.)+.016*sin(a*12.5-q.y*.8+n)+(.10-.12*n)*az;
-        float bend = a+.045*sin(a*17.+y*9.+q.y*.7)+.10*(y-b)*sin(n*2.+1.);
-        float ray = .24+.58*pow(vn(vec2(bend*34.+q.x*.8, n*7.+q.y*.8)), 1.5)
-            +.82*pow(vn(vec2(bend*95.+q.y*1.2, n*5.+q.x*.9)), 2.5);
-        float big = .28+1.15*vn(vec2(a*4.+q.x*.5, n*9.+q.y*.5)), u = y-b, h = (.062+.034*n)
-            *(.6+.8*vn(vec2(bend*20., n+q.x*.5)));
+        float u = y-b;
+        if (u < -.02) continue;
+        float bend = a+.045*sin(a*17.+y*9.+q.y*.7)+.10*u*sin(n*2.+1.);
+        float r1 = vn(vec2(bend*34.+q.x*.8, n*7.+q.y*.8));
+        float r2 = vn(vec2(bend*95.+q.y*1.2, n*5.+q.x*.9));
+        float ray = .24+.58*r1*sqrt(r1)+.82*r2*r2*sqrt(r2);
+        float big = .28+1.15*vn(vec2(a*4.+q.x*.5, n*9.+q.y*.5));
+        float h = (.062+.034*n)*(.6+.8*vn(vec2(bend*20., n+q.x*.5)));
         float e = smoothstep(-.012, .012, u)*exp(-max(u, 0.)/h);
         vec3 c = mix(vec3(.08, 1.05, .74), mix(vec3(.12, .52, 1.05), vec3(.72, .22, 1.08),
             smoothstep(.055, .155, u)), smoothstep(.014, .072, u));
-        c += vec3(.85, .16, .58)*exp(-pow((u-.003)/.011, 2.))*.48;
+        float fr = (u-.003)/.011;
+        c += vec3(.85, .16, .58)*exp(-fr*fr)*.48;
         s += c*ray*big*e*(1.-.26*n);
     }
     return s * pulse;
 }
 const vec3 MOON_DIR = normalize(vec3(.34, .195, -.92));
+const vec3 MOON_U = normalize(cross(vec3(0, 1, 0), MOON_DIR));
+const vec3 MOON_V = cross(MOON_DIR, MOON_U);
 // luminous crescent moon + soft atmospheric halo
 vec3 moon_sky(vec3 d, float st) {
     float md = dot(d, MOON_DIR);
     float halo = exp(-(1.-md)*28.)*.14 + exp(-(1.-md)*120.)*.20;
     vec3 c = vec3(.34, .52, .88) * halo * LOW;
     if (st > .5 && md > .996) {
-        vec3 mu = normalize(cross(vec3(0, 1, 0), MOON_DIR));
-        vec3 mv = cross(MOON_DIR, mu);
-        vec2 mp = vec2(dot(d, mu), dot(d, mv)) / .034;
+        vec2 mp = vec2(dot(d, MOON_U), dot(d, MOON_V)) / .034;
         float r2 = dot(mp, mp);
         if (r2 < 1.0) {
             float z = sqrt(1. - r2);
-            // crisp crescent lit from upper-left with delicate earthshine on the shadow side
             vec2 sp = mp - vec2(-.50, .18);
             float lit = smoothstep(.78, .66, length(sp));
             float rim = smoothstep(1.0, .93, sqrt(r2));
@@ -1431,9 +1577,8 @@ vec3 moon_sky(vec3 d, float st) {
     return c;
 }
 // three choreographed shooting stars across the enchanted night sky
-vec3 meteors(vec3 d) {
+vec3 meteors(vec3 d, float az) {
     vec3 s = vec3(0);
-    float az = atan(d.x, -d.z);
     for (int k = 0; k < 3; k++) {
         float t0 = k == 0 ? 10.6 : k == 1 ? 15.8 : 20.4;
         float u = (T - t0) / 1.45;
@@ -1455,43 +1600,41 @@ vec3 meteors(vec3 d) {
     return s;
 }
 const float CABIN = -.075;
-const mat2 M2 = mat2(.8, .6, -.6, .8);
-// mountains: a height map, found by marching along the ray
-float ridge(vec2 p, int oc) {
-    float a = .5, s = 0., w = 1.;
-    for (int i = 0; i<oc; i++) {
-        float n = 1.-abs(2.*vn(p)-1.);
-        n *= n;
-        s += a*n*w;
-        w = clamp(n*1.6, 0., 1.);
-        a *= .5;
-        p = M2*p*2.07+3.1;
-    }
-    return s;
-}
-float hgt(vec2 p, int oc) {
-    return texture(HGT_TEX, p / 560. + .5).r;
-}
+vec2 hgt2(vec2 p) { return texture(HGT_TEX, p / 560. + .5).rg; }
+float hgt(vec2 p) { return texture(HGT_TEX, p / 560. + .5).r; }
 // stars and milky way
-vec3 night(vec3 d, float st) {
-    float az = atan(d.x, -d.z);
+vec3 night(vec3 d, float az, float st) {
     vec3 c = mix(vec3(.0026, .0075, .021), vec3(.0008, .0018, .0075), smoothstep(0., .45, d.y))*LOW;
-    vec3 au = aurora(d);
-    c += au*sqrt(au)*A*.26;
+    if (A > .005) {
+        vec3 au = aurora(d, az, st);
+        c += au*sqrt(au)*A*.26;
+    }
     c += moon_sky(d, st);
-    c += meteors(d);
-    float mw = (d.y-.20)*.8-az*.62+.05*sin(az*9.);
-    float band = exp(-mw*mw/.012)*(.35+.9*vn(vec2(az*22., d.y*22.))*vn(vec2(az*61., d.y*61.)+4.)*2.);
-    c += vec3(.030, .036, .070)*band*.42*LOW*st;
-    for (int k = 0; k<3; k++) {
-        float s = k == 0 ? 52. : k == 1 ? 95. : 170.;
-        vec2 g = vec2(az, d.y)*s, i = floor(g), f = fract(g)-.5;
-        float r = h2(i+float(k)*31.);
-        vec2 of = vec2(h2(i+3.), h2(i+7.))*.6-.3;
-        float px = s*.00066;
-        c += step((k == 0 ? .965 : k == 1 ? .94 : .88)-.12*band, r)
-            *exp(-dot(f-of, f-of)/(px*px*(k == 0 ? 2.0 : 1.1)))*mix(vec3(.55, .75, 1.15), vec3(1.1, .86, .66),
-            step(.8, h2(i+11.)))*(k == 0 ? .62 : k == 1 ? .30 : .17)*st*LOW*smoothstep(.04, .14, d.y);
+    if (MET_ON > .5 && d.y > .04) c += meteors(d, az);
+    float band = 0.;
+    if (st > .5 && d.y > .03) {
+        float mw = (d.y-.20)*.8-az*.62+.05*sin(az*9.);
+        float mw2 = mw*mw;
+        if (mw2 < .065) {
+            band = exp(-mw2/.012)*(.35+.9*vn(vec2(az*22., d.y*22.))*vn(vec2(az*61., d.y*61.)+4.)*2.);
+            c += vec3(.030, .036, .070)*band*.42*LOW;
+        }
+    }
+    if (d.y > .04 && LOW > .02) {
+        int sLayers = st > .5 ? 3 : 1;
+        for (int k = 0; k<3; k++) {
+            if (k >= sLayers) break;
+            float s = k == 0 ? 52. : k == 1 ? 95. : 170.;
+            vec2 g = vec2(az, d.y)*s, i = floor(g), f = fract(g)-.5;
+            float r = h2(i+float(k)*31.);
+            float th = (k == 0 ? .965 : k == 1 ? .94 : .88)-.12*band;
+            if (r < th) continue;
+            vec2 of = vec2(h2(i+3.), h2(i+7.))*.6-.3;
+            float px = s*.00066;
+            vec2 df = f-of;
+            c += exp(-dot(df, df)/(px*px*(k == 0 ? 2.0 : 1.1)))*mix(vec3(.55, .75, 1.15), vec3(1.1, .86, .66),
+                step(.8, h2(i+11.)))*(k == 0 ? .62 : k == 1 ? .30 : .17)*st*LOW*smoothstep(.04, .14, d.y);
+        }
     }
     return c+vec3(.0022, .0095, .019)*exp(-max(d.y, 0.)*15.)*(LOW+1.2*A);
 }
@@ -1502,34 +1645,34 @@ float away(float az) {
 float coast(float az) {
     return 46.+away(az)*(13.*(vn(vec2(az*3.4+1.7, 1.3))-.5)+3.*(vn(vec2(az*12., 4.))-.5));
 }
-vec3 land(vec3 ro, vec3 d, float st, int oc) {
-    vec3 c = night(d, st);
-    float az = atan(d.x, -d.z), sh = -ro.y/coast(az);
+vec3 land(vec3 ro, vec3 d, float az, float caz, float st) {
+    vec3 c = night(d, az, st);
+    float sh = -ro.y/caz;
     if (d.y<.20 && LOW>.36) {
         float t = 54., dt = st>.5 ? .75 : 2., pt = t;
         bool hit = false;
-        for (int i = 0; i<(st>.5 ? @M_SKY@ : @M_REF@); i++) {
+        int steps = st>.5 ? @M_SKY@ : @M_REF@;
+        for (int i = 0; i<steps; i++) {
             vec3 p = ro+d*t;
-            if (p.y<hgt(p.xz, oc)) {
-                hit = true;
-                break;
-            }
+            vec2 h2v = hgt2(p.xz);
+            if (p.y < h2v.r) { hit = true; break; }
             pt = t;
-            t += dt;
+            // Conservative 9x9 max-height empty-space skip (exact original horizon range, ~3x fewer fetches!)
+            t += p.y > h2v.g ? 3.2 : dt;
             dt *= st>.5 ? 1.004 : 1.012;
-            if (p.y>26.) break;
+            if (p.y>26. || t>125.) break;
         }
         if (hit) {
             for (int i = 0; i<6; i++) {
                 float m = (pt+t)*.5;
                 vec3 p = ro+d*m;
-                if (p.y<hgt(p.xz, oc)) t = m;
+                if (p.y<hgt(p.xz)) t = m;
                 else pt = m;
             }
             vec3 p = ro+d*t;
             float e = .22;
-            vec3 n = normalize(vec3(hgt(p.xz-vec2(e, 0), oc)-hgt(p.xz+vec2(e, 0), oc), 2.*e,
-                hgt(p.xz-vec2(0, e), oc)-hgt(p.xz+vec2(0, e), oc)));
+            vec3 n = normalize(vec3(hgt(p.xz-vec2(e, 0))-hgt(p.xz+vec2(e, 0)), 2.*e,
+                hgt(p.xz-vec2(0, e))-hgt(p.xz+vec2(0, e))));
             float snow = smoothstep(.50, .72, n.y+.22*vn(p.xz*.9)-.10+.012*p.y),
                 mo = max(dot(n, normalize(vec3(-.72, .42, .45))), 0.);
             vec3 al = mix(vec3(.020, .026, .045), vec3(.34, .44, .66), snow);
@@ -1541,14 +1684,14 @@ vec3 land(vec3 ro, vec3 d, float st, int oc) {
             c = mix(m, vec3(.0022, .0080, .0165)*(LOW+.9*A), fog*.66);
         }
     }
-    // shore and pine trees (skip entirely for upper sky pixels)
     float bank = sh+.0045+.0030*vn(vec2(az*24., 3.))*(.3+.7*away(az));
     if (d.y<bank) c = vec3(.016, .032, .062)*(LOW+.9*A)*(.45+.65*vn(vec2(az*60., d.y*900.)));
-    if (d.y < sh + .055) {
+    if (d.y > sh && d.y < sh + .055) {
         for (int k = 0; k<3; k++) {
             float fr = k == 0 ? 120. : k == 1 ? 86. : 62., hh = (k == 0 ? .021 : k == 1 ? .029 : .040)
                 *(.40+.95*vn(vec2(az*(9.+3.*float(k)), float(k)*5.)));
             if (k == 2) hh *= smoothstep(.05, .11, abs(az-CABIN));
+            if (hh < .006) continue;
             vec3 tc = mix(vec3(.0030, .0085, .0165), vec3(.0008, .0022, .0055), float(k)*.5)*(LOW+.8*A);
             float x = az*fr, i0 = floor(x);
             for (int q = -1; q<2; q++) {
@@ -1565,7 +1708,6 @@ vec3 land(vec3 ro, vec3 d, float st, int oc) {
             }
         }
     }
-    // ethereal drifting mist along the snowy shoreline & mountain valleys
     if (d.y > sh - .005 && d.y < sh + .075 && LOW > .35) {
         float my = (d.y - sh) / .055;
         float m1 = vn(vec2(az * 7. + T * .035, d.y * 42.)) * vn(vec2(az * 15. - T * .022, 2.3));
@@ -1573,7 +1715,6 @@ vec3 land(vec3 ro, vec3 d, float st, int oc) {
         c += mix(vec3(.028, .052, .095), vec3(.032, .095, .090), A) * mist * .68;
     }
     if (abs(az-CABIN) < .055 && d.y < sh + .14 && d.y > sh - .02) {
-        // cabin with one warm window and gentle curling chimney smoke
         vec2 q = vec2(az-CABIN, d.y-sh-.0035)/.0125;
         float aw = .10;
         float wall = smoothstep(aw, -aw, max(abs(q.x)-1., max(q.y-.95, -q.y)));
@@ -1586,7 +1727,6 @@ vec3 land(vec3 ro, vec3 d, float st, int oc) {
         float win = smoothstep(aw, -aw, max(w.x-.27, w.y-.24));
         c += WARM*(vec3(1.7, .78, .24)*win*.85+vec3(1.4, .55, .15)*.060
             *exp(-dot(q-vec2(.28, .3), q-vec2(.28, .3))/3.4));
-        // chimney & rising smoke plume
         float chim = smoothstep(aw, -aw, max(abs(q.x+.58)-.14, max(q.y-2.05, 1.35-q.y)));
         c = mix(c, vec3(.012, .011, .016)*LOW, chim);
         float sy = q.y - 2.02;
@@ -1608,8 +1748,10 @@ vec2 vor(vec2 p) {
 void main() {
     vec2 p = uv*2.-1.;
     vec3 d = normalize(CW_+CU*p.x*ASP*TF+CV*(p.y-SHY)*TF);
-    if (d.y>-EYE.y/coast(atan(d.x, -d.z))+.0045) {
-        o = vec4(land(EYE, d, 1., 6), 1);
+    float az = atan(d.x, -d.z);
+    float caz = coast(az);
+    if (d.y > -EYE.y/caz+.0045) {
+        o = vec4(land(EYE, d, az, caz, 1.), 1);
         return;
     }
     float t = (EYE.y+.02)/max(-d.y, 1e-4);
@@ -1618,46 +1760,50 @@ void main() {
     vec2 n = (vec2(vn(g*1.3), vn(g*1.3+9.))-.5)*.040+(vec2(vn(g*6.), vn(g*6.+9.))-.5)*.026*far;
     vec3 r = normalize(vec3(d.x+n.x*.6, -d.y+abs(n.y)*.35, d.z+n.y*1.2));
     float F = .06+.80*pow(1.-abs(d.y), 4.);
-    vec3 c = t>62. ? vec3(.016, .032, .062)*(LOW+.9*A)*.6 : land(vec3(g.x, 0., g.y), r, .25, 4)*F
+    float raz = atan(r.x, -r.z);
+    vec3 c = t>62. ? vec3(.016, .032, .062)*(LOW+.9*A)*.6 : land(vec3(g.x, 0., g.y), r, raz, coast(raz), .25)*F
         *(.80+.40*vn(g*.8));
-    // inside the ice: cracks at two depths and frozen bubbles
-    vec3 lit = vec3(.030, .095, .19)*(.10+.9*exp(-R*R*.30))+vec3(.012, .070, .072)*A+vec3(.05, .17, .34)*RA
-        *exp(-pow((R-RING)/.9, 2.));
-    float px = t*TF/(RES.y*.5)/max(-d.y, .10);
-    vec2 dp = d.xz/-d.y, wv = vec2(vn(g*7.), vn(g*7.+4.))*.045+vec2(vn(g*21.), vn(g*21.+4.))*.012;
-    vec2 v1 = vor(g*.55+wv), v2 = vor((g+dp*.10)*1.5+wv*1.5+7.);
-    float w1 = .0035+px*.42, w2 = .004+px*1.1, on = smoothstep(.30, .62, vn(g*.9+3.));
-    float cr = exp(-pow(v1.x/w1, 2.))*(.0035/w1*.6+.4)*(.45+.8*vn(g*5.))+.10*exp(-v1.x/.035)*vn(g*16.)
-        *vn(g*47.)*2.+.40*on*exp(-pow(v2.x/w2, 2.))*(.004/w2*.7+.3);
-    float bb = 0.;
-    {
+    vec3 lit = vec3(.030, .095, .19)*(.10+.9*exp(-R*R*.30))+vec3(.012, .070, .072)*A;
+    if (RA > .005 && RING > 0.) lit += vec3(.05, .17, .34)*RA*exp(-pow((R-RING)/.9, 2.));
+    float cr = 0., bb = 0.;
+    if (nr > .012) {
+        float px = t*TF/(RES.y*.5)/max(-d.y, .10);
+        vec2 dp = d.xz/-d.y, wv = vec2(vn(g*7.), vn(g*7.+4.))*.045+vec2(vn(g*21.), vn(g*21.+4.))*.012;
+        vec2 v1 = vor(g*.55+wv);
+        float w1 = .0035+px*.42, on = smoothstep(.30, .62, vn(g*.9+3.));
+        float v1w = v1.x/w1;
+        cr = exp(-v1w*v1w)*(.0035/w1*.6+.4)*(.45+.8*vn(g*5.))+.10*exp(-v1.x/.035)*vn(g*16.)*vn(g*47.)*2.;
+        if (on > .01) {
+            vec2 v2 = vor((g+dp*.10)*1.5+wv*1.5+7.);
+            float w2 = .004+px*1.1, v2w = v2.x/w2;
+            cr += .40*on*exp(-v2w*v2w)*(.004/w2*.7+.3);
+        }
         vec2 q = (g+dp*.03)*7.5, i = floor(q), f = fract(q)-.5;
         float z = h2(i+40.);
         if (z>.70 && vn(i*.13+2.)>.60) {
             vec2 of = vec2(h2(i+1.), h2(i+2.))*.5-.25;
             float rr = (.05+.15*pow(h2(i+6.), 2.)), l = length(f-of), e = .02+px*7.5;
-            bb += smoothstep(rr+e, rr-e, l)*(.30+.5*smoothstep(rr*.4, rr, l));
+            bb = smoothstep(rr+e, rr-e, l)*(.30+.5*smoothstep(rr*.4, rr, l));
         }
+        c += lit*(cr*mix(.30, .50, A)+bb*.16)*nr;
     }
-    c += lit*(cr*mix(.30, .50, A)+bb*.16)*nr;
-    // the ring of the heartbeat
-    float rg = RING>0. ? exp(-pow((R-RING+.10*(vn(g*3.)-.5)*min(RING, 2.))/(.014+.013*RING), 2.))
-        *(.25+1.5*vn(g*vec2(7., 7.)+3.)*vn(g*2.3))*smoothstep(1.2, 4.2, t)
-        +.045*exp(-max(RING-R, 0.)/(.5+.12*RING))*step(R, RING) : 0.;
-    c += rg*RA*vec3(.045, .20, .42)*(.55+.9*vn(g*9.)*far+.25*(1.-far));
-    c += vec3(.05, .16, .34)*exp(-R*R*.9)*.10*RA;
-    // light of the crystal on the ice
+    if (RA > .005 && RING > 0.) {
+        float dr = (R-RING+.10*(vn(g*3.)-.5)*min(RING, 2.))/(.014+.013*RING);
+        float rg = exp(-dr*dr)*(.25+1.5*vn(g*vec2(7., 7.)+3.)*vn(g*2.3))*smoothstep(1.2, 4.2, t)
+            +.045*exp(-max(RING-R, 0.)/(.5+.12*RING))*step(R, RING);
+        c += rg*RA*vec3(.045, .20, .42)*(.55+.9*vn(g*9.)*far+.25*(1.-far));
+        c += vec3(.05, .16, .34)*exp(-R*R*.9)*.10*RA;
+    }
     float hh = max(CC.y, .0)+.22;
     vec2 cg = g-CC.xz;
     c += GLOW*(lit*cr*.8+vec3(1., .45, .18)*cr*.022)*hh*hh/(dot(cg, cg)*1.4+hh*hh)/(.6+hh);
-    // glittering moonlight path rippling across the cracked lake ice
     float mp = pow(max(dot(normalize(vec3(r.x, abs(r.y), r.z)), MOON_DIR), 0.), 42.);
     c += vec3(.26, .44, .76) * mp * LOW * (.18 + .78 * cr) * exp(-t * .022) * .44;
     o = vec4(c, 1);
 }
 '''.replace("@NOISE@", NOISE)
 
-# Pre-bake static mountain heightmap and tileable Voronoi cracks once at startup
+# Pre-bake static mountain heightmap (+ conservative 9x9 max height in G) and tileable Voronoi cracks once
 BAKE_HGT = '''#version 430
 in vec2 uv;
 out float o;
@@ -1681,6 +1827,23 @@ void main() {
     o = 21.*pow(ridge(p*.021+vec2(5.3, 1.7)), 1.7)*smoothstep(56., 112., R)*(1.-.35*smoothstep(150., 210., R));
 }
 '''.replace("@NOISE@", NOISE)
+
+BAKE_HGT_MAX = '''#version 430
+in vec2 uv;
+uniform sampler2D S;
+out vec2 o;
+void main() {
+    vec2 t = 1. / vec2(textureSize(S, 0));
+    float h = texture(S, uv).r;
+    float mx = h;
+    for (int y = -4; y <= 4; y++) {
+        for (int x = -4; x <= 4; x++) {
+            mx = max(mx, texture(S, uv + vec2(x, y) * t).r);
+        }
+    }
+    o = vec2(h, mx);
+}
+'''
 
 BAKE_VOR = '''#version 430
 in vec2 uv;
@@ -1715,9 +1878,11 @@ out vec4 o;
 void main() {
     vec2 t = 1./vec2(textureSize(S, 0));
     vec4 c = texture(S, uv)*4.;
-    for (int i = 0; i<4; i++) c += texture(S, uv+t*vec2(i&1, i>>1)*2.-t);
-    for (int i = 0; i<4; i++) c += texture(S, uv+t*(vec2(i&1, i>>1)*4.-2.))*.5;
-    o = c/10.;
+    c += texture(S, uv+vec2(-t.x, -t.y));
+    c += texture(S, uv+vec2( t.x, -t.y));
+    c += texture(S, uv+vec2(-t.x,  t.y));
+    c += texture(S, uv+vec2( t.x,  t.y));
+    o = c*.125;
 }
 '''
 
@@ -1727,11 +1892,12 @@ uniform sampler2D S, B;
 uniform float K;
 out vec4 o;
 void main() {
-    vec2 t = 1./vec2(textureSize(S, 0));
-    vec4 c = vec4(0);
-    for (int y = -1; y<2; y++) for (int x = -1;x<2;x++) c += texture(S, uv+t*vec2(x, y))
-        *float((2-abs(x))*(2-abs(y)));
-    o = texture(B, uv)+c/16.*K;
+    vec2 t = .5/vec2(textureSize(S, 0));
+    vec4 c = texture(S, uv+vec2(-t.x, -t.y))
+           + texture(S, uv+vec2( t.x, -t.y))
+           + texture(S, uv+vec2(-t.x,  t.y))
+           + texture(S, uv+vec2( t.x,  t.y));
+    o = texture(B, uv)+c*(.25*K);
 }
 '''
 
@@ -1789,19 +1955,31 @@ class Scene:
                     .replace("@M_REF@", str(Q["m_ref"])))
 
         self.p_grain, self.p_frost = program(GRAIN_VS, GRAIN_FS), program(FROST_VS, GRAIN_FS)
+        self.p_field = program(FIELD_GRAIN_VS, GRAIN_FS)
+        self.p_snow, self.p_ff = program(SNOW_VS, SPRITE_FS), program(FF_VS, SPRITE_FS)
         self.p_sprite, self.p_ice = program(SPRITE_VS, SPRITE_FS), program(ICE_VS, ICE_FS)
         self.p_gem, self.p_world, self.p_copy = program(QUAD, gem_fs), program(QUAD, world_fs), program(QUAD, COPY)
         self.p_down, self.p_up, self.p_final = program(QUAD, DOWN), program(QUAD, UP), program(QUAD, FINAL)
         self.full = {p: c.vertex_array(p, []) for p in (self.p_gem, self.p_world, self.p_copy, self.p_down,
                                                         self.p_up, self.p_final)}
         self.put(self.p_sprite, RES=(float(W), float(H)))
+        self.put(self.p_snow, RES=(float(W), float(H)), TEND=float(T_END), TOP=float(SNOW_TOP))
+        self.put(self.p_ff, RES=(float(W), float(H)))
         self.put(self.p_gem, RES=(float(W), float(H)))
         self.put(self.p_world, RES=(float(W), float(H)))
-        self.put(self.p_grain, GAIN=float(Q["gain"]), PSIZE=float(Q["ps"]))
+        self.put(self.p_grain, GAIN=float(Q["gain"]), PSIZE=float(Q["ps"]), TFREE=float(T_FREE), TGATHER=float(T_GATHER))
+        self.put(self.p_field, PSIZE=float(Q["ps"]), TFREE=float(T_FREE))
+        self.put(self.p_ice, TFREE=float(T_FREE))
 
-        # pre-bake mountain heightmap and tileable Voronoi cracks into GPU textures once
-        def bake(fs, size, repeat):
-            t = c.texture((size, size), 1, dtype="f2")
+        # Bind static sampler units once at startup
+        self.put(self.p_copy, S=0)
+        self.put(self.p_down, S=0)
+        self.put(self.p_up, S=0, B=1)
+        self.put(self.p_final, S=0, B=1)
+
+        # pre-bake mountain heightmap (+ conservative 9x9 max height in G) and tileable Voronoi cracks once
+        def bake(fs, size, repeat, ch=1):
+            t = c.texture((size, size), ch, dtype="f2")
             t.filter = (moderngl.LINEAR, moderngl.LINEAR)
             t.repeat_x = t.repeat_y = repeat
             fb = c.framebuffer([t])
@@ -1809,16 +1987,29 @@ class Scene:
             p = program(QUAD, fs)
             c.vertex_array(p, []).render(moderngl.TRIANGLES, 3)
             return t
-        self.hgt_tex = bake(BAKE_HGT, 512, False)
-        self.vor_tex = bake(BAKE_VOR, 512, True)
+        hgt_raw = bake(BAKE_HGT, 512, False, 1)
+        self.hgt_tex = c.texture((512, 512), 2, dtype="f2")
+        self.hgt_tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        self.hgt_tex.repeat_x = self.hgt_tex.repeat_y = False
+        fb_hm = c.framebuffer([self.hgt_tex])
+        fb_hm.use()
+        p_hm = program(QUAD, BAKE_HGT_MAX)
+        self.put(p_hm, S=0)
+        hgt_raw.use(0)
+        c.vertex_array(p_hm, []).render(moderngl.TRIANGLES, 3)
+        fb_hm.release(); hgt_raw.release()
+        self.vor_tex = bake(BAKE_VOR, 512, True, 1)
         self.p_world["HGT_TEX"].value = 2
         self.p_world["VOR_TEX"].value = 3
 
-        def points(a, n):
+        def points_full(a, n):
             return c.vertex_array(self.p_grain, [(c.buffer(a.tobytes()), "4f 4f 4f 4f", "a", "b", "c", "e"),
                                                  (c.buffer(n.tobytes()), "3f 3f", "n1", "n2")])
         k = order[:FIELD[0][1]]
-        self.v_grain, self.v_field = points(grains, normals), points(grains[k], normals[k])
+        self.v_grain = points_full(grains, normals)
+        # Compact 56-byte/vert field buffer (drops dead crystal goal c, e.w, and crystal normal n2 = -36% BW!)
+        f_compact = np.hstack([grains[k, 0:8], grains[k, 12:15], normals[k, 0:3]]).astype("f4")
+        self.v_field = c.vertex_array(self.p_field, [(c.buffer(f_compact.tobytes()), "4f 4f 3f 3f", "a", "b", "e", "n1")])
         self.v_frost = c.vertex_array(self.p_frost, [(c.buffer(make_frost(g, flower.frost).tobytes()), "4f 8x", "a")])
         self.sprite_buf = c.buffer(reserve=MAX_SPRITES * 32)
         self.v_sprite = c.vertex_array(self.p_sprite, [(self.sprite_buf, "4f 4f", "a", "b")])
@@ -1826,16 +2017,38 @@ class Scene:
         self.p_gem["PL"].write(BODY.astype("f4").tobytes())
         self.p_grain["PL"].write(BODY.astype("f4").tobytes())
 
-        # storage buffers: 0 triangles, 3 pose of every part, 4 field, 5 drawing order, 6 parts
-        self.pose_buf = c.buffer(reserve=len(self.parts) * 48)
+        # storage buffers: 0 triangles, 4 field, 5 drawing order, 6 parts (pose uses constant-cache uPose[84])
         self.order_buf = c.buffer(reserve=(self.flowers + 1) * len(self.parts) * 8)
         table = np.array([(m["first"], m["count"], m["born"], m["free"]) for m in self.parts], "f4")
-        self.ssbo = {0: c.buffer(flower.tris.tobytes()), 3: self.pose_buf, 4: c.buffer(field.tobytes()),
+        self.ssbo = {0: c.buffer(flower.tris.tobytes()), 4: c.buffer(field.tobytes()),
                      5: self.order_buf, 6: c.buffer(table.tobytes())}
         for i, b in self.ssbo.items():
             b.bind_to_storage_buffer(i)
         self.ice_vertices = max(m["count"] for m in self.parts) * 3
         self.sort_table(flower, field)
+
+        # Precompute vectorized petal pose matrices & sort cache state
+        n_parts = len(self.parts)
+        self.pose_arr = np.zeros((n_parts, 3, 4), "f4")
+        self.pose_arr[:, 0, 0] = 1.; self.pose_arr[:, 1, 1] = 1.; self.pose_arr[:, 2, 2] = 1.
+        self._petal_idx = np.array([i for i, m in enumerate(self.parts) if m["kind"] == "petal"], "i4")
+        self._petal_ring = np.array([self.parts[i]["ring"] for i in self._petal_idx], "f4")
+        pyaw = np.array([self.parts[i]["yaw"] for i in self._petal_idx], "f4")
+        kx, kz = -np.sin(pyaw), np.cos(pyaw)
+        K = np.zeros((len(self._petal_idx), 3, 3), "f4")
+        K[:, 0, 1] = -kz; K[:, 1, 0] = kz; K[:, 1, 2] = -kx; K[:, 2, 1] = kx
+        self._petal_K = K
+        self._petal_K2 = K @ K
+        self._pose_bytes = b""
+        self._sort_key = None
+        self._cached_mir = b""
+        self._cached_main = b""
+        self._cached_mir_n = 0
+        self._cached_main_n = 0
+        self._p_all = np.arange(n_parts, dtype="i4")
+        self._p_petal = np.arange(sum(1 for m in self.parts if m["kind"] == "petal"), dtype="i4")
+        self._p_outer = np.arange(sum(1 for m in self.parts if m["kind"] == "petal" and m["ring"] < 2), dtype="i4")
+        self._p_ring0 = np.arange(6, dtype="i4")
 
         def texture(w, h):
             t = c.texture((w, h), 4, dtype="f2")
@@ -1856,14 +2069,17 @@ class Scene:
         self.petal_parts = sum(1 for m in self.parts if m["kind"] == "petal")
         self.outer_petals = sum(1 for m in self.parts if m["kind"] == "petal" and m["ring"] < 2)
 
-        # snow falls exactly one height per loop, so it is back in place at the seam
+        # snow falls on the GPU (SNOW_VS) — zero per-frame CPU work!
         g, n = np.random.default_rng(14), SNOW
         self.snow = np.column_stack([g.uniform(-11, 11, n), g.uniform(0, SNOW_TOP, n), g.uniform(-22, 6.5, n)])
         self.snow_size = 3.4 + 8.5 * g.random(n) ** 3
         self.snow_phase, self.snow_sway = g.uniform(0, 2 * math.pi, (n, 3)), g.uniform(.06, .22, (n, 2))
         self.snow_turns, self.snow_spin = g.integers(1, 4, (n, 2)), g.choice([-2, -1, 1, 2], n)
+        snow_gpu = np.column_stack([self.snow, self.snow_size, self.snow_phase, self.snow_sway,
+                                    self.snow_turns, self.snow_spin]).astype("f4")
+        self.v_snow = c.vertex_array(self.p_snow, [(c.buffer(snow_gpu.tobytes()), "3f 4f 4f 1f", "p0", "s0", "s1", "spin")])
 
-        # rising golden & icy-cyan ember wisps / fireflies drifting upward during the enchanted night act
+        # rising golden & icy-cyan fireflies on the GPU (FF_VS) — zero per-frame CPU work!
         nf = 140
         fa = g.uniform(0, 2 * math.pi, nf)
         fr = np.where(g.random(nf) < .35, g.uniform(.1, 1.3, nf), g.uniform(1.5, 11.5, nf))
@@ -1873,6 +2089,8 @@ class Scene:
         self.ff_sz = g.uniform(4.2, 8.2, nf)
         warm_m = g.random(nf) < .62
         self.ff_col = np.where(warm_m[:, None], np.array([[1.45, .86, .34]]), np.array([[.48, 1.05, 1.35]]))
+        ff_gpu = np.column_stack([self.ff_pos, self.ff_spd, self.ff_ph, self.ff_sz, self.ff_col]).astype("f4")
+        self.v_ff = c.vertex_array(self.p_ff, [(c.buffer(ff_gpu.tobytes()), "4f 3f 3f", "p0", "s0", "fc")])
 
         # each shard leans toward the nearest free petal of the outer ring
         R0 = self.upright(1.)[0]
@@ -1887,7 +2105,7 @@ class Scene:
     def sort_table(self, flower, field):
         """world position of every petal of every flower, to draw the see-through ice back to front"""
         q = np.array([flower.tris[m["first"]:m["first"] + m["count"], :3].mean(0) for m in self.parts])
-        size, cy, sy = field[:, 2:3], np.cos(field[:, 3])[:, None], np.sin(field[:, 3])[:, None]
+        size, cy, sy = field[:, 2:3], field[:, 3:4], field[:, 7:8]
         w = np.stack([(cy * q[:, 0] + sy * q[:, 2]) * size + field[:, 0:1],
                       np.broadcast_to(q[:, 1], (len(field), len(q))) * size,
                       (-sy * q[:, 0] + cy * q[:, 2]) * size + field[:, 1:2]], -1)
@@ -1971,22 +2189,24 @@ class Scene:
         return np.array(out)
 
     def pose_petals(self, t, beat):
-        """petals swing open on a hinge at their base, breathe, and close a little on a heartbeat"""
-        M = np.zeros((len(self.parts), 3, 4))
+        """vectorized petal hinge pose -> constant-cache uPose[84]"""
         live = float(ease(3.5, 5, t)) * (1 - float(ease(7.6, 8.6, t)))
-        for p, m in enumerate(self.parts):
-            R, c = np.eye(3), np.zeros(3)
-            if m["kind"] == "petal":
-                opened = float(ease(.8 + .909 * m["ring"], 3.9 + .5 * m["ring"], t))
-                a = math.radians((1 - opened) * 7 + live * .55 * math.sin(t * 2.1 + p * 1.7) - 1.5 * beat)
-                k = np.array([-math.sin(m["yaw"]), 0, math.cos(m["yaw"])])
-                K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
-                R = R + math.sin(a) * K + (1 - math.cos(a)) * K @ K
-                o = np.array([0, .03, 0])
-                c = o - R @ o
-            M[p, :, :3] = R.T
-            M[p, :, 3] = -R.T @ c
-        self.pose_buf.write(M.astype("f4").tobytes())
+        opened = np.clip((t - (.8 + .909 * self._petal_ring)) / (3.1 - .409 * self._petal_ring), 0., 1.)
+        opened = opened * opened * (3. - 2. * opened)
+        a = np.radians((1. - opened) * 7. + live * .55 * np.sin(t * 2.1 + self._petal_idx * 1.7) - 1.5 * beat)
+        s = np.sin(a)[:, None, None].astype("f4")
+        om = (1. - np.cos(a))[:, None, None].astype("f4")
+        R = np.eye(3, dtype="f4")[None] + s * self._petal_K + om * self._petal_K2
+        # hinge at (0, 0.03, 0): c = o - R @ o => -R.T @ c = R.T @ (R @ o - o) = o - R.T @ o
+        Rt = R.transpose(0, 2, 1)
+        M = self.pose_arr
+        M[self._petal_idx, :, :3] = Rt
+        M[self._petal_idx, :, 3] = np.array([0., .03, 0.], "f4") - Rt[:, :, 1] * .03
+        raw = M.tobytes()
+        self._pose_bytes = raw
+        self.p_grain["uPose"].write(raw)
+        self.p_field["uPose"].write(raw)
+        self.p_ice["uPose"].write(raw)
 
     # ---- sprites
     @staticmethod
@@ -1997,7 +2217,7 @@ class Scene:
         return ((q @ u) / z / (TAN * W / H) + 1) * W / 2, (1 - (q @ v) / z / TAN - SHIFT) * H / 2, z
 
     def sprites(self, t, cam, pose):
-        """snow and snowflakes as (x, y, size, turn, color, alpha)"""
+        """active petal flakes and impact splash only (snow & fireflies run 100% on GPU!)"""
         f, (R, c), out = self.flakes, pose, []
 
         def add(p, size, rot, color, alpha):
@@ -2025,10 +2245,8 @@ class Scene:
             p = f.v * (1 - math.exp(-2.2 * q)) / 2.2 - (0, 2.6 * q * q, 0)
             m = p[:, 1] > 0
             add(p[m], np.where(f.big[m], 20., 9.), f.rot[:46][m] + 4 * q, (.5, .85, 1.1), 1.1 * (1 - q / 1.1))
-        out.append(self.snowfall(t, cam))
-        ff = self.fireflies(t, cam)
-        if len(ff):
-            out.append(ff)
+        if not out:
+            return 0
         a = np.concatenate(out)[:MAX_SPRITES].astype("f4")
         self.sprite_buf.write(a.tobytes())
         return len(a)
@@ -2105,75 +2323,117 @@ class Scene:
         return (x0, y0, x1 - x0, y1 - y0)
 
     def draw_ice(self, t, cam, mirror, shared):
-        """the solid flowers, frustum-culled and sorted back to front"""
+        """the solid flowers, frustum-culled, hardware-backface-culled, sort-cached"""
         c, n = self.ctx, len(self.parts)
-        np_, no_ = self.petal_parts, self.outer_petals
-        part_mask = np.arange(n, dtype="i4")
+        eye, w, u, _ = cam
+        alive_count = 0
+        need_sort = self._sort_key is None
         if t > BEATS[0]:
-            eye, w, u, _ = cam
-            q = self.field_pos - eye
-            z_f = q @ w
-            x_f = np.abs(q @ u)
-            lim_x = z_f * (W / H * TAN * 1.15) + self.field_rad
-            vis = (self.field_born <= t) & (t - self.field_free <= 3.0) & (z_f > -self.field_rad) & (x_f < lim_x)
-            alive_f = np.nonzero(vis)[0]
-            if len(alive_f):
-                # hero + near 20 keep full needles; mid keep petals; far keep 2 rings; very far keep outer ring
-                near_f = alive_f[alive_f < 20]
-                mid_f = alive_f[(alive_f >= 20) & (alive_f < 75)]
-                far_f = alive_f[(alive_f >= 75) & (alive_f < 150)]
-                vfar_f = alive_f[alive_f >= 150]
-                chunks = [part_mask]
-                if len(near_f):
-                    chunks.append(((near_f + 1)[:, None] * n + np.arange(n)[None, :]).ravel())
-                if len(mid_f):
-                    chunks.append(((mid_f + 1)[:, None] * n + np.arange(np_)[None, :]).ravel())
-                if len(far_f):
-                    chunks.append(((far_f + 1)[:, None] * n + np.arange(no_)[None, :]).ravel())
-                if len(vfar_f):
-                    chunks.append(((vfar_f + 1)[:, None] * n + np.arange(6)[None, :]).ravel())
-                part_mask = np.concatenate(chunks)
-        # mirror reflection for hero + near flowers only
-        mir_limit = (Q["mirror_near"] + 1) * n
+            alive_m = (self.field_born <= t) & (t - self.field_free <= 3.0)
+            alive_count = int(alive_m.sum())
+        if not need_sort:
+            lx, lz, lw0, lw2, la = self._sort_key
+            need_sort = (abs(eye[0] - lx) + abs(eye[2] - lz)
+                         + (abs(w[0] - lw0) + abs(w[2] - lw2)) * 8.0 > 0.14
+                         or alive_count != la)
+        if need_sort:
+            self._sort_key = (eye[0], eye[2], w[0], w[2], alive_count)
+            part_mask = self._p_all
+            if t > BEATS[0] and alive_count > 0:
+                q = self.field_pos - eye
+                z_f = q @ w
+                x_f = np.abs(q @ u)
+                lim_x = z_f * (W / H * TAN * 1.15) + self.field_rad
+                vis = alive_m & (z_f > -self.field_rad) & (x_f < lim_x)
+                alive_f = np.nonzero(vis)[0]
+                if len(alive_f):
+                    near_f = alive_f[alive_f < 20]
+                    mid_f = alive_f[(alive_f >= 20) & (alive_f < 75)]
+                    far_f = alive_f[(alive_f >= 75) & (alive_f < 150)]
+                    vfar_f = alive_f[alive_f >= 150]
+                    chunks = [part_mask]
+                    if len(near_f):
+                        chunks.append(((near_f + 1)[:, None] * n + self._p_all[None, :]).ravel())
+                    if len(mid_f):
+                        chunks.append(((mid_f + 1)[:, None] * n + self._p_petal[None, :]).ravel())
+                    if len(far_f):
+                        chunks.append(((far_f + 1)[:, None] * n + self._p_outer[None, :]).ravel())
+                    if len(vfar_f):
+                        chunks.append(((vfar_f + 1)[:, None] * n + self._p_ring0[None, :]).ravel())
+                    part_mask = np.concatenate(chunks)
+            mir_limit = (Q["mirror_near"] + 1) * n
+            for mir_flag in (True, False):
+                idx = part_mask[part_mask < mir_limit] if mir_flag else part_mask
+                if len(idx) == 0:
+                    if mir_flag:
+                        self._cached_mir, self._cached_mir_n = b"", 0
+                    else:
+                        self._cached_main, self._cached_main_n = b"", 0
+                    continue
+                p = self.where[idx]
+                if mir_flag:
+                    p = p * (1, -1, 1)
+                d_root = (self.root[idx] - eye) @ w
+                d_part = (p - eye) @ w
+                o = np.argsort(-(np.round(d_root, 2) * 100.0 + np.clip(d_part - d_root, -2.0, 2.0)))
+                raw = self.ids[idx][o].tobytes()
+                if mir_flag:
+                    self._cached_mir, self._cached_mir_n = raw, len(idx)
+                else:
+                    self._cached_main, self._cached_main_n = raw, len(idx)
         direct = self.f_ms is None
         if not direct:
             self.f_ms.use()
             c.clear(0, 0, 0, 0)
         c.blend_func = moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA
-        for mir in (mirror * 1.15, 0.):
-            idx = part_mask[part_mask < mir_limit] if mir > 0. else part_mask
-            if len(idx) == 0:
-                continue
-            p = self.where[idx]
-            if mir > 0.:
-                p = p * (1, -1, 1)
-            d_root = (self.root[idx] - cam[0]) @ cam[1]
-            d_part = (p - cam[0]) @ cam[1]
-            o = np.argsort(-(np.round(d_root, 2) * 100.0 + np.clip(d_part - d_root, -2.0, 2.0)))
-            self.order_buf.write(self.ids[idx][o].tobytes())
-            self.put(self.p_ice, MIR=mir, FIRST=0, TFREE=T_FREE, **shared)
-            self.v_ice.render(moderngl.TRIANGLES, vertices=self.ice_vertices, instances=len(idx))
+        c.enable(moderngl.CULL_FACE)
+        self.put(self.p_ice, FIRST=0, **shared)
+        if mirror > 0.01 and self._cached_mir_n > 0:
+            c.front_face = "cw"
+            self.order_buf.write(self._cached_mir)
+            self.p_ice["MIR"].value = mirror * 1.15
+            self.v_ice.render(moderngl.TRIANGLES, vertices=self.ice_vertices, instances=self._cached_mir_n)
+        if self._cached_main_n > 0:
+            c.front_face = "ccw"
+            self.order_buf.write(self._cached_main)
+            self.p_ice["MIR"].value = 0.
+            self.v_ice.render(moderngl.TRIANGLES, vertices=self.ice_vertices, instances=self._cached_main_n)
+        c.disable(moderngl.CULL_FACE)
+        c.front_face = "ccw"
         if not direct:
             c.copy_framebuffer(self.f_flat, self.f_ms)
             self.f_hdr.use()
             self.flat.use(0)
-            self.put(self.p_copy, S=0)
             self.quad(self.p_copy)
         c.blend_func = moderngl.ONE, moderngl.ONE
 
     def draw_grains(self, t, mirror):
         dim = curve(t, (3.9, 1.), (6.2, .66), (9.8 + HOLD, .66), (11.6 + HOLD, 1.))
-        for mode, on in ((0, t < 1.7), (1, t > .62)):
-            for mir in (0., mirror) if on else ():
-                self.put(self.p_grain, MODE=mode, MIR=mir, WGT=dim, TFREE=T_FREE, TGATHER=T_GATHER)
+        self.p_grain["WGT"].value = dim
+        if t < 1.7:
+            self.p_grain["MODE"].value = 0
+            self.p_grain["MIR"].value = 0.
+            self.v_grain.render(moderngl.POINTS)
+            if mirror > 0.01:
+                self.p_grain["MIR"].value = mirror
                 self.v_grain.render(moderngl.POINTS)
-        if BEATS[0] < t < FIELD_END:
+        if t > .62 and (t <= 3.1 or t >= T_FREE - .12):
+            self.p_grain["MODE"].value = 1
+            self.p_grain["MIR"].value = 0.
+            self.v_grain.render(moderngl.POINTS)
+            if mirror > 0.01:
+                self.p_grain["MIR"].value = mirror
+                self.v_grain.render(moderngl.POINTS)
+        if 9.20 + HOLD < t < FIELD_END:
             first = 0
             for tier, (num, n) in enumerate(FIELD):
                 num = min(num, self.flowers - first)
-                mirs = (0., mirror) if (tier == 0 or Q["mirror_near"] >= 100) else (0.,)
-                for mir in mirs:
-                    self.put(self.p_grain, MODE=2, MIR=mir, BASE=first, WGT=self.count / n)
+                self.p_field["BASE"].value = first
+                self.p_field["WGT"].value = self.count / n
+                self.p_field["MIR"].value = 0.
+                self.v_field.render(moderngl.POINTS, vertices=n, instances=num)
+                if mirror > 0.01 and (tier == 0 or Q["mirror_near"] >= 100):
+                    self.p_field["MIR"].value = mirror
                     self.v_field.render(moderngl.POINTS, vertices=n, instances=num)
                 first += num
 
@@ -2181,32 +2441,29 @@ class Scene:
         """bloom, tone mapping, optional readback"""
         src = self.hdr
         if Q["fast_bloom"]:
-            # skip the first huge 1/2 mip blur pass: identical silky halo at ~2x lower bandwidth
             for i in range(1, 7):
                 self.f_mip[i].use()
                 src.use(0)
-                self.put(self.p_down, S=0)
                 self.quad(self.p_down)
                 src = self.mip[i]
+            self.p_up["K"].value = .68
             for i in range(5, 0, -1):
                 self.f_blur[i].use()
                 src.use(0)
                 self.mip[i].use(1)
-                self.put(self.p_up, S=0, B=1, K=.68)
                 self.quad(self.p_up)
                 src = self.blur[i]
         else:
             for tex, fb in zip(self.mip, self.f_mip):
                 fb.use()
                 src.use(0)
-                self.put(self.p_down, S=0)
                 self.quad(self.p_down)
                 src = tex
+            self.p_up["K"].value = .62
             for i in range(5, -1, -1):
                 self.f_blur[i].use()
                 src.use(0)
                 self.mip[i].use(1)
-                self.put(self.p_up, S=0, B=1, K=.62)
                 self.quad(self.p_up)
                 src = self.blur[i]
         if to_screen is not None:
@@ -2214,13 +2471,11 @@ class Scene:
             self.ctx.viewport = (0, 0, to_screen[0], to_screen[1])
             self.hdr.use(0)
             src.use(1)
-            self.put(self.p_final, S=0, B=1)
             self.quad(self.p_final)
             return None
         self.f_out.use()
         self.hdr.use(0)
         src.use(1)
-        self.put(self.p_final, S=0, B=1)
         self.quad(self.p_final)
         return np.frombuffer(self.f_out.read(components=3), "u1").reshape(H, W, 3)[::-1].copy()
 
@@ -2276,11 +2531,19 @@ class Scene:
         view = dict(EYE=eye, CW_=w, CU=u, CV=v, ASP=W / H, TF=TAN, SHY=SHIFT, T=t, CC=tuple(pose[1]),
                     CR=tuple(pose[0].T.flatten()), SOL=solid, BA=beat, PH=phase)
         plant = dict(GROW=grown(t), HI=glow, HP=tuple(heart))
-        self.put(self.p_grain, RING=ring if ring_light > .015 else -50., OPN=opened, **plant, **view)
+        lp = 2 * math.pi * t / T_END
+        met_on = 1.0 if ((10.6 <= t <= 12.1) or (15.8 <= t <= 17.3) or (20.4 <= t <= 21.9)) else 0.0
+        self.put(self.p_grain, OPN=opened, **plant, **view)
+        self.put(self.p_field, EYE=eye, CW_=w, CU=u, CV=v, ASP=W / H, TF=TAN, SHY=SHIFT, T=t,
+                 RING=ring if ring_light > .015 else -50.)
         self.put(self.p_frost, GT=float(frost(t, T_HIT)), GI=frost_light, FG=frost_tip, **view)
-        self.put(self.p_world, A=aurora, LOW=night, LP=2 * math.pi * t / T_END, RING=ring, RA=ring_light,
-                 WARM=window, GLOW=spill, **view)
+        self.put(self.p_world, A=aurora, LOW=night, AU_Q=(math.cos(lp), math.sin(lp)), RING=ring, RA=ring_light,
+                 WARM=window, GLOW=spill, MET_ON=met_on, **view)
         self.put(self.p_gem, MK=.30, HI=1., SA=shard_ice, **view)
+        self.put(self.p_snow, EYE=eye, CW_=w, CU=u, CV=v, ASP=W / H, TF=TAN, SHY=SHIFT, T=t)
+        ff_env = float(ease(4.5, 7.2, t)) * (1 - float(ease(T_FREE - .4, T_FREE + 1.8, t)))
+        if ff_env > 0.01:
+            self.put(self.p_ff, EYE=eye, CW_=w, CU=u, CV=v, ASP=W / H, TF=TAN, SHY=SHIFT, T=t, ENV=ff_env)
 
         c.disable(moderngl.BLEND)
         self.hgt_tex.use(2)
@@ -2290,7 +2553,6 @@ class Scene:
             self.quad(self.p_world)
             self.f_hdr.use()
             self.bg_tex.use(0)
-            self.put(self.p_copy, S=0)
             self.quad(self.p_copy)
         else:
             self.f_hdr.use()
@@ -2311,7 +2573,12 @@ class Scene:
         if .7 < t < 13.2 + HOLD:
             self.draw_ice(t, cam, mirror, dict(A=aurora, LOW=night, RING=ring, **plant, **view))
         self.draw_grains(t, mirror)
-        self.v_sprite.render(moderngl.POINTS, vertices=self.sprites(t, cam, pose))
+        sp_n = self.sprites(t, cam, pose)
+        if sp_n > 0:
+            self.v_sprite.render(moderngl.POINTS, vertices=sp_n)
+        self.v_snow.render(moderngl.POINTS)
+        if ff_env > 0.01:
+            self.v_ff.render(moderngl.POINTS)
         c.disable(moderngl.BLEND)
         return self.finish(to_screen=to_screen)
 

@@ -324,16 +324,21 @@
           const sAvg = (st[a][0] + st[b][0] + st[c][0]) / 3;
           const ctr = [(P[a][0] + P[b][0] + P[c][0]) / 3, (P[a][1] + P[b][1] + P[c][1]) / 3, (P[a][2] + P[b][2] + P[c][2]) / 3];
           const k = dot3(n, outwardFn(ctr, sAvg)) < 0 ? -1 : 1;
+          const kn = [k * n[0], k * n[1], k * n[2]];
+          let bb = b, cc = c;
+          if (dot3(cross3(sub3(P[bb], P[a]), sub3(P[cc], P[a])), kn) < 0) {
+            const tmp = bb; bb = cc; cc = tmp;
+          }
           out.push([
             P[a][0], P[a][1], P[a][2], 0,
-            P[b][0], P[b][1], P[b][2], tone,
-            P[c][0], P[c][1], P[c][2], hot,
-            k * n[0], k * n[1], k * n[2], 0,
-            st[a][0], st[a][1], st[b][0], st[b][1],
-            st[c][0], st[c][1], front, 0,
+            P[bb][0], P[bb][1], P[bb][2], tone,
+            P[cc][0], P[cc][1], P[cc][2], hot,
+            kn[0], kn[1], kn[2], 0,
+            st[a][0], st[a][1], st[bb][0], st[bb][1],
+            st[cc][0], st[cc][1], front, 0,
             k * smooth[a][0], k * smooth[a][1], k * smooth[a][2], 0,
-            k * smooth[b][0], k * smooth[b][1], k * smooth[b][2], 0,
-            k * smooth[c][0], k * smooth[c][1], k * smooth[c][2], 0,
+            k * smooth[bb][0], k * smooth[bb][1], k * smooth[bb][2], 0,
+            k * smooth[cc][0], k * smooth[cc][1], k * smooth[cc][2], 0,
           ]);
         }
       }
@@ -634,7 +639,8 @@
       }
     }
 
-    // Build shuffled subset for instanced field flowers
+    // Build shuffled compact subset for instanced field flowers (14 floats = 56B/vert, -36% BW!)
+    const FSTRIDE = 14;
     const fieldCount = cfg.field[0][1];
     const order = new Int32Array(totalGrains);
     for (let i = 0; i < totalGrains; i++) order[i] = i;
@@ -643,13 +649,19 @@
       const j = (fg.random() * (i + 1)) | 0;
       const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
     }
-    const fieldBuf = new Float32Array(fieldCount * STRIDE);
+    const fieldBuf = new Float32Array(fieldCount * FSTRIDE);
     for (let i = 0; i < fieldCount; i++) {
-      const src = order[i] * STRIDE;
-      fieldBuf.set(buf.subarray(src, src + STRIDE), i * STRIDE);
+      const s = order[i] * STRIDE;
+      const d = i * FSTRIDE;
+      // a(4), b(4), e.xyz(3), n1(3)
+      fieldBuf[d + 0] = buf[s + 0]; fieldBuf[d + 1] = buf[s + 1]; fieldBuf[d + 2] = buf[s + 2]; fieldBuf[d + 3] = buf[s + 3];
+      fieldBuf[d + 4] = buf[s + 4]; fieldBuf[d + 5] = buf[s + 5]; fieldBuf[d + 6] = buf[s + 6]; fieldBuf[d + 7] = buf[s + 7];
+      fieldBuf[d + 8] = buf[s + 12]; fieldBuf[d + 9] = buf[s + 13]; fieldBuf[d + 10] = buf[s + 14];
+      fieldBuf[d + 11] = buf[s + 16]; fieldBuf[d + 12] = buf[s + 17]; fieldBuf[d + 13] = buf[s + 18];
     }
 
-    return { buf, totalGrains, fieldBuf, fieldCount, stride: STRIDE };
+    const petalGrainsCount = 17 * cfg.petal;
+    return { buf, totalGrains, petalGrainsCount, fieldBuf, fieldCount, stride: STRIDE, fStride: FSTRIDE };
   }
 
   function buildFrost(segs, cfg) {
@@ -741,8 +753,8 @@
       const [x, z, s, turn] = P[i];
       const R = Math.hypot(x, z);
       const b = waveArrival(R, BEATS[0] + 0.12) + g.uniform(0, 0.14);
-      texData[i * 8 + 0] = x; texData[i * 8 + 1] = z; texData[i * 8 + 2] = s; texData[i * 8 + 3] = turn;
-      texData[i * 8 + 4] = b; texData[i * 8 + 5] = 9999; texData[i * 8 + 6] = g.random(); texData[i * 8 + 7] = 0;
+      texData[i * 8 + 0] = x; texData[i * 8 + 1] = z; texData[i * 8 + 2] = s; texData[i * 8 + 3] = Math.cos(turn);
+      texData[i * 8 + 4] = b; texData[i * 8 + 5] = 9999; texData[i * 8 + 6] = g.random(); texData[i * 8 + 7] = Math.sin(turn);
       pos[i * 3 + 0] = x; pos[i * 3 + 1] = 0; pos[i * 3 + 2] = z;
       rad[i] = s * 1.45 + 0.35;
       born[i] = b;

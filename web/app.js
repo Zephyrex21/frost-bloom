@@ -213,6 +213,18 @@
     return t;
   }
 
+  // RGBA16F static geometry texture: 2x less VRAM bandwidth & 2x better cache hit rate (core WebGL2!)
+  function makeDataTexHalf(w, h, data) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.FLOAT, data);
+    return t;
+  }
+
   function makeRT(w, h, repeat = false) {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
@@ -242,16 +254,30 @@
   // Compile all programs once
   const pQuad = makeProgram(S.QUAD_VS, S.COPY_FS);
   const pBakeHgt = makeProgram(S.QUAD_VS, S.BAKE_HGT_FS);
+  const pBakeHgtMax = makeProgram(S.QUAD_VS, S.BAKE_HGT_MAX_FS);
   const pBakeVor = makeProgram(S.QUAD_VS, S.BAKE_VOR_FS);
   const pWorld = makeProgram(S.QUAD_VS, S.WORLD_FS);
   const pGem = makeProgram(S.QUAD_VS, S.makeGemFS(G.NP, G.NS));
   const pGrain = makeProgram(S.makeGrainVS(G.NP), S.GRAIN_FS, [["a", 0], ["b", 1], ["c", 2], ["e", 3], ["n1", 4], ["n2", 5]]);
+  const pField = makeProgram(S.FIELD_GRAIN_VS, S.GRAIN_FS, [["a", 0], ["b", 1], ["e", 2], ["n1", 3], ["fIdx", 4]]);
   const pFrost = makeProgram(S.FROST_VS, S.GRAIN_FS, [["a", 0]]);
   const pSprite = makeProgram(S.SPRITE_VS, S.SPRITE_FS, [["a", 0], ["b", 1]]);
   const pIce = makeProgram(S.ICE_VS, S.ICE_FS, [["ord", 0]]);
   const pDown = makeProgram(S.QUAD_VS, S.DOWN_FS);
   const pUp = makeProgram(S.QUAD_VS, S.UP_FS);
   const pFinal = makeProgram(S.QUAD_VS, S.FINAL_FS);
+
+  // Bind static sampler units once at startup
+  gl.useProgram(pQuad.prog); gl.uniform1i(pQuad.u.S, 0);
+  gl.useProgram(pBakeHgtMax.prog); gl.uniform1i(pBakeHgtMax.u.S, 0);
+  gl.useProgram(pWorld.prog); gl.uniform1i(pWorld.u.HGT_TEX, 2); gl.uniform1i(pWorld.u.VOR_TEX, 3);
+  gl.useProgram(pIce.prog);
+  gl.uniform1i(pIce.u.T_TRIS, 0); gl.uniform1i(pIce.u.T_FIELD, 2); gl.uniform1i(pIce.u.T_PARTS, 3);
+  gl.useProgram(pField.prog); gl.uniform1i(pField.u.T_FIELD, 2);
+  gl.useProgram(pDown.prog); gl.uniform1i(pDown.u.S, 0);
+  gl.useProgram(pUp.prog); gl.uniform1i(pUp.u.S, 0); gl.uniform1i(pUp.u.B, 1);
+  gl.useProgram(pFinal.prog); gl.uniform1i(pFinal.u.S, 0); gl.uniform1i(pFinal.u.B, 1);
+  const crFlat = new Float32Array(9);
 
   const emptyVao = gl.createVertexArray();
   function drawQuad() {
@@ -267,13 +293,21 @@
   gl.useProgram(pGrain.prog);
   gl.uniform4fv(pGrain.u.PL, bodyFlat);
 
-  // Pre-bake mountain heightmap & tileable Voronoi cracks once
-  const hgtRT = makeRT(512, 512, false);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRT.fb);
+  // Pre-bake mountain heightmap (+ conservative 9x9 max height in G) & tileable Voronoi cracks once
+  const hgtRawRT = makeRT(512, 512, false);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRawRT.fb);
   gl.viewport(0, 0, 512, 512);
   gl.disable(gl.BLEND);
   gl.useProgram(pBakeHgt.prog);
   drawQuad();
+
+  const hgtRT = makeRT(512, 512, false);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRT.fb);
+  gl.viewport(0, 0, 512, 512);
+  gl.useProgram(pBakeHgtMax.prog);
+  bindTex(0, hgtRawRT.tex);
+  drawQuad();
+  destroyRT(hgtRawRT);
 
   const vorRT = makeRT(512, 512, true);
   gl.bindFramebuffer(gl.FRAMEBUFFER, vorRT.fb);
@@ -281,25 +315,25 @@
   gl.useProgram(pBakeVor.prog);
   drawQuad();
 
-  // Build shared Flower mesh once (same geometry for both presets!)
+  // Build shared Flower mesh once (RGBA16F T_TRIS = 2x less BW!)
   const flower = G.buildFlower(21);
   const maxTriCount = Math.max(...flower.parts.map(m => m.count));
   const iceVerts = maxTriCount * 3;
-  const trisTex = makeDataTex(9, flower.tris.length, flower.triTexData);
+  const trisTex = makeDataTexHalf(9, flower.tris.length, flower.triTexData);
   const partsData = new Float32Array(flower.parts.length * 4);
   flower.parts.forEach((m, i) => {
     partsData[i * 4] = m.first; partsData[i * 4 + 1] = m.count; partsData[i * 4 + 2] = m.born; partsData[i * 4 + 3] = m.free;
   });
   const partsTex = makeDataTex(flower.parts.length, 1, partsData);
   const poseData = new Float32Array(flower.parts.length * 3 * 4);
-  const poseTex = makeDataTex(3, flower.parts.length, poseData);
 
   // Dynamic preset scene data
   let cfg, grains, frostCount, field, partsObj;
-  let fieldTex = null, vaoGrain = null, vaoField = null, vaoFrost = null, vaoIce = null, vaoSprite = null;
-  let bufGrain = null, bufField = null, bufFrost = null;
-  let ordBuf = null, spriteBuf = null, spriteArr = null;
-  let whereArr = null, rootArr = null, idsArr = null, ordOut = null;
+  let fieldTex = null, vaoGrain = null, vaoField = null, vaoFrost = null, vaoIceMir = null, vaoIceMain = null, vaoSprite = null;
+  let bufGrain = null, bufField = null, fIdxBuf = null, bufFrost = null;
+  let ordBufMir = null, ordBufMain = null, spriteBuf = null, spriteArr = null;
+  let fIdxPool = null;
+  let whereArr = null, rootArr = null, idsArr = null;
   let visPool = null, idxPool = null, keyPool = null;
   let cachedMirLen = 0, cachedMainLen = 0, cachedMirOrd = null, cachedMainOrd = null;
   let lastSortCamX = 999, lastSortCamZ = 999, lastSortCamW0 = 999, lastSortCamW2 = 999, lastSortAlive = -1;
@@ -307,10 +341,10 @@
 
   function disposeSceneAssets() {
     if (fieldTex) { gl.deleteTexture(fieldTex); fieldTex = null; }
-    [vaoGrain, vaoField, vaoFrost, vaoIce, vaoSprite].forEach(v => { if (v) gl.deleteVertexArray(v); });
-    [bufGrain, bufField, bufFrost, ordBuf, spriteBuf].forEach(b => { if (b) gl.deleteBuffer(b); });
-    vaoGrain = vaoField = vaoFrost = vaoIce = vaoSprite = null;
-    bufGrain = bufField = bufFrost = ordBuf = spriteBuf = null;
+    [vaoGrain, vaoField, vaoFrost, vaoIceMir, vaoIceMain, vaoSprite].forEach(v => { if (v) gl.deleteVertexArray(v); });
+    [bufGrain, bufField, fIdxBuf, bufFrost, ordBufMir, ordBufMain, spriteBuf].forEach(b => { if (b) gl.deleteBuffer(b); });
+    vaoGrain = vaoField = vaoFrost = vaoIceMir = vaoIceMain = vaoSprite = null;
+    bufGrain = bufField = fIdxBuf = bufFrost = ordBufMir = ordBufMain = spriteBuf = null;
   }
 
   function buildSceneAssets(key) {
@@ -324,23 +358,37 @@
 
     fieldTex = makeDataTex(2, field.count, field.texData);
 
-    function makeGrainVAO(floatArr) {
-      const vao = gl.createVertexArray();
-      gl.bindVertexArray(vao);
-      const bo = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, bo);
-      gl.bufferData(gl.ARRAY_BUFFER, floatArr, gl.STATIC_DRAW);
-      const B = 22 * 4;
-      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, B, 0);
-      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, B, 16);
-      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, B, 32);
-      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, B, 48);
-      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, B, 64);
-      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, B, 76);
-      return { vao, bo };
-    }
-    const g1 = makeGrainVAO(grains.buf); vaoGrain = g1.vao; bufGrain = g1.bo;
-    const g2 = makeGrainVAO(grains.fieldBuf); vaoField = g2.vao; bufField = g2.bo;
+    // Full hero/crystal grain VAO (88B stride)
+    vaoGrain = gl.createVertexArray();
+    gl.bindVertexArray(vaoGrain);
+    bufGrain = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufGrain);
+    gl.bufferData(gl.ARRAY_BUFFER, grains.buf, gl.STATIC_DRAW);
+    const B = 22 * 4;
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, B, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, B, 16);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, B, 32);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, B, 48);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, B, 64);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, B, 76);
+
+    // Compact field grain VAO (56B stride = -36% BW!) + CPU-culled instanced fIdx buffer
+    fIdxPool = new Float32Array(field.count);
+    vaoField = gl.createVertexArray();
+    gl.bindVertexArray(vaoField);
+    bufField = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufField);
+    gl.bufferData(gl.ARRAY_BUFFER, grains.fieldBuf, gl.STATIC_DRAW);
+    const FB = 14 * 4;
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, FB, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, FB, 16);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, FB, 32);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, FB, 44);
+    fIdxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, fIdxBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, fIdxPool.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 4, 0);
+    gl.vertexAttribDivisor(4, 1);
 
     vaoFrost = gl.createVertexArray();
     gl.bindVertexArray(vaoFrost);
@@ -349,13 +397,22 @@
     gl.bufferData(gl.ARRAY_BUFFER, frostArr, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
 
-    // Instanced Ice VAO
+    // Separate Mirror & Main instanced Ice VAOs (prevents ANGLE D3D11 copy-on-write stalls!)
     const totalInst = (field.count + 1) * flower.parts.length;
-    ordBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, ordBuf);
+    ordBufMir = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, ordBufMir);
     gl.bufferData(gl.ARRAY_BUFFER, totalInst * 8, gl.DYNAMIC_DRAW);
-    vaoIce = gl.createVertexArray();
-    gl.bindVertexArray(vaoIce);
+    vaoIceMir = gl.createVertexArray();
+    gl.bindVertexArray(vaoIceMir);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.vertexAttribDivisor(0, 1);
+
+    ordBufMain = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, ordBufMain);
+    gl.bufferData(gl.ARRAY_BUFFER, totalInst * 8, gl.DYNAMIC_DRAW);
+    vaoIceMain = gl.createVertexArray();
+    gl.bindVertexArray(vaoIceMain);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
     gl.vertexAttribDivisor(0, 1);
@@ -364,7 +421,6 @@
     whereArr = new Float32Array(totalInst * 3);
     rootArr = new Float32Array(totalInst * 3);
     idsArr = new Float32Array(totalInst * 2);
-    ordOut = new Float32Array(totalInst * 2);
     visPool = new Int32Array(totalInst);
     idxPool = new Int32Array(totalInst);
     keyPool = new Float32Array(totalInst);
@@ -725,14 +781,12 @@
         // Hinge at (0, 0.03, 0)
         c = [-r01 * 0.03, 0.03 - r11 * 0.03, -r21 * 0.03];
       }
-      // Store transposed R & -R^T * c in 3 vec4s
+      // Store transposed R & -R^T * c in 3 vec4s -> uniform constant cache!
       const base = p * 12;
       poseData[base + 0] = R[0]; poseData[base + 1] = R[3]; poseData[base + 2] = R[6]; poseData[base + 3] = -(R[0] * c[0] + R[3] * c[1] + R[6] * c[2]);
       poseData[base + 4] = R[1]; poseData[base + 5] = R[4]; poseData[base + 6] = R[7]; poseData[base + 7] = -(R[1] * c[0] + R[4] * c[1] + R[7] * c[2]);
       poseData[base + 8] = R[2]; poseData[base + 9] = R[5]; poseData[base + 10] = R[8]; poseData[base + 11] = -(R[2] * c[0] + R[5] * c[1] + R[8] * c[2]);
     }
-    gl.bindTexture(gl.TEXTURE_2D, poseTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 3, flower.parts.length, gl.RGBA, gl.FLOAT, poseData);
   }
 
   function gemScissor(pose, cam, opened) {
@@ -763,6 +817,13 @@
   function updateSprites(t, cam) {
     let n = 0;
     const MAX = spriteArr.length / 8;
+    const ex = cam.eye[0], ey = cam.eye[1], ez = cam.eye[2];
+    const wx = cam.w[0], wy = cam.w[1], wz = cam.w[2];
+    const ux = cam.u[0], uy = cam.u[1], uz = cam.u[2];
+    const vx = cam.v[0], vy = cam.v[1], vz = cam.v[2];
+    const asp = rw / rh;
+    const invX = 1 / (G.TAN * asp), invY = 1 / G.TAN;
+    const hw = rw * 0.5, hh = rh * 0.5;
     function push(x, y, sz, rot, cr, cg, cb, al) {
       if (n >= MAX) return;
       const o = n * 8;
@@ -776,30 +837,38 @@
       const drag = (1 - Math.exp(-2.2 * q)) / 2.2;
       for (let i = 0; i < partsObj.spV.length; i++) {
         const v = partsObj.spV[i];
-        const p = [v[0] * drag, v[1] * drag - 2.6 * q * q, v[2] * drag];
-        if (p[1] <= 0) continue;
-        const [x, y, z] = project(p, cam);
-        if (z > 0.3) push(x, y, (partsObj.spBig[i] ? 20 : 9) * 5 / z, partsObj.spRot[i] + 4 * q, 0.5, 0.85, 1.1, 1.1 * (1 - q / 1.1));
+        const py = v[1] * drag - 2.6 * q * q;
+        if (py <= 0) continue;
+        const dx = v[0] * drag - ex, dy = py - ey, dz = v[2] * drag - ez;
+        const z = dx * wx + dy * wy + dz * wz;
+        if (z > 0.3) {
+          const x = ((dx * ux + dy * uy + dz * uz) / z * invX + 1) * hw;
+          const y = (1 - (dx * vx + dy * vy + dz * vz) / z * invY - G.SHIFT) * hh;
+          push(x, y, (partsObj.spBig[i] ? 20 : 9) * 5 / z, partsObj.spRot[i] + 4 * q, 0.5, 0.85, 1.1, 1.1 * (1 - q / 1.1));
+        }
       }
     }
-    // Snowfall (wind-reactive + gentle cursor swirl!)
+    // Snowfall (wind-reactive + gentle cursor swirl, zero temporary allocations!)
     const a = G.TAU * t / 29.0;
     const activeSnow = Math.min(partsObj.snowCount, Math.round(partsObj.snowCount * G.clamp(0.35 + windFactor * 0.45, 0.28, 1.0)));
     const mxPx = (mouseNX * 0.5 + 0.5) * rw;
     const myPx = (mouseNY * 0.5 + 0.5) * rh;
+    const fallSpd = 0.55 + windFactor * 0.55;
+    const fallOff = G.SNOW_TOP * t * fallSpd / 29.0;
+    const windDrift = ((t * (windFactor - 0.65) * 0.95) % 24 + 24) % 24 - 12;
+    const swayScale = 0.6 + windFactor * 0.7;
+    const spPos = partsObj.snowPos, spSway = partsObj.snowSway, spTurn = partsObj.snowTurns;
+    const spPh = partsObj.snowPhase, spSz = partsObj.snowSize, spSpin = partsObj.snowSpin;
     for (let i = 0; i < activeSnow; i++) {
-      const fallSpd = (0.55 + windFactor * 0.55);
-      const py = ((partsObj.snowPos[i * 3 + 1] - G.SNOW_TOP * t * fallSpd / 29.0) % G.SNOW_TOP + G.SNOW_TOP) % G.SNOW_TOP;
-      const windDrift = ((t * (windFactor - 0.65) * 0.95) % 24 + 24) % 24 - 12;
-      const px = ((partsObj.snowPos[i * 3] + windDrift + partsObj.snowSway[i * 2] * (0.6 + windFactor * 0.7) * Math.sin(partsObj.snowTurns[i * 2] * a + partsObj.snowPhase[i * 3]) + 12) % 24 + 24) % 24 - 12;
-      const pz = partsObj.snowPos[i * 3 + 2] + partsObj.snowSway[i * 2 + 1] * Math.sin(partsObj.snowTurns[i * 2 + 1] * a + partsObj.snowPhase[i * 3 + 1]);
-      const dx = px - cam.eye[0], dy = py - cam.eye[1], dz = pz - cam.eye[2];
-      const z = dx * cam.w[0] + dy * cam.w[1] + dz * cam.w[2];
+      const i3 = i * 3, i2 = i * 2;
+      const py = ((spPos[i3 + 1] - fallOff) % G.SNOW_TOP + G.SNOW_TOP) % G.SNOW_TOP;
+      const px = ((spPos[i3] + windDrift + spSway[i2] * swayScale * Math.sin(spTurn[i2] * a + spPh[i3]) + 12) % 24 + 24) % 24 - 12;
+      const pz = spPos[i3 + 2] + spSway[i2 + 1] * Math.sin(spTurn[i2 + 1] * a + spPh[i3 + 1]);
+      const dx = px - ex, dy = py - ey, dz = pz - ez;
+      const z = dx * wx + dy * wy + dz * wz;
       if (z < 0.7) continue;
-      const asp = rw / rh;
-      let x = ((dx * cam.u[0] + dy * cam.u[1] + dz * cam.u[2]) / z / (G.TAN * asp) + 1) * rw * 0.5;
-      let y = (1 - (dx * cam.v[0] + dy * cam.v[1] + dz * cam.v[2]) / z / G.TAN - G.SHIFT) * rh * 0.5;
-      // Gentle living snow-globe curl near cursor
+      let x = ((dx * ux + dy * uy + dz * uz) / z * invX + 1) * hw;
+      let y = (1 - (dx * vx + dy * vy + dz * vz) / z * invY - G.SHIFT) * hh;
       const cdx = x - mxPx, cdy = y - myPx, cd2 = cdx * cdx + cdy * cdy;
       if (cd2 < 32000) {
         const pull = Math.exp(-cd2 / 14000);
@@ -807,50 +876,64 @@
         y += (cdx * 0.14 + mouseVY * 14) * pull;
       }
       if (x < -40 || x > rw + 40 || y < -40 || y > rh + 40) continue;
-      const size = partsObj.snowSize[i] * 5 / z;
+      const size = spSz[i] * 5 / z;
       let al = 0.50 * G.clamp((z - 0.7) / 0.9, 0, 1) * Math.pow(G.clamp(size / 5, 0.1, 1), 1.3);
       al *= G.clamp(py / 0.25, 0, 1) * G.clamp((G.SNOW_TOP - py) / 0.8, 0, 1);
       if (size > 16) al *= G.clamp(1.5 - size / 60, 0.35, 1);
-      push(x, y, Math.min(size, 30), partsObj.snowPhase[i * 3 + 2] + partsObj.snowSpin[i] * a, 0.45, 0.75, 1.0, al);
+      push(x, y, size < 30 ? size : 30, spPh[i3 + 2] + spSpin[i] * a, 0.45, 0.75, 1.0, al);
     }
-    // 140 rising golden & icy-cyan fireflies (gently attracted to cursor!)
+    // 140 rising golden & icy-cyan fireflies (zero temporary allocations!)
     const ffEnv = fxState.fireflies ? G.ease(4.5, 7.2, t) : 0;
     if (ffEnv > 0.01) {
+      const fPos = partsObj.ffPos, fSpd = partsObj.ffSpd, fPh = partsObj.ffPh, fSz = partsObj.ffSz, fCol = partsObj.ffCol;
       for (let i = 0; i < partsObj.ffCount; i++) {
-        const py = (partsObj.ffPos[i * 3 + 1] + partsObj.ffSpd[i] * t) % 3.8;
-        const px = partsObj.ffPos[i * 3] + 0.28 * Math.sin(t * 0.65 + partsObj.ffPh[i * 2]);
-        const pz = partsObj.ffPos[i * 3 + 2] + 0.22 * Math.cos(t * 0.52 + partsObj.ffPh[i * 2 + 1]);
-        const dx = px - cam.eye[0], dy = py - cam.eye[1], dz = pz - cam.eye[2];
-        const z = dx * cam.w[0] + dy * cam.w[1] + dz * cam.w[2];
+        const i3 = i * 3, i2 = i * 2;
+        const py = (fPos[i3 + 1] + fSpd[i] * t) % 3.8;
+        const px = fPos[i3] + 0.28 * Math.sin(t * 0.65 + fPh[i2]);
+        const pz = fPos[i3 + 2] + 0.22 * Math.cos(t * 0.52 + fPh[i2 + 1]);
+        const dx = px - ex, dy = py - ey, dz = pz - ez;
+        const z = dx * wx + dy * wy + dz * wz;
         if (z < 0.9) continue;
-        let [x, y] = project([px, py, pz], cam);
+        let x = ((dx * ux + dy * uy + dz * uz) / z * invX + 1) * hw;
+        let y = (1 - (dx * vx + dy * vy + dz * vz) / z * invY - G.SHIFT) * hh;
         const cdx = mxPx - x, cdy = myPx - y, cd2 = cdx * cdx + cdy * cdy;
         if (cd2 < 85000) {
           const pull = Math.exp(-cd2 / 34000) * 0.18;
           x += cdx * pull; y += cdy * pull;
         }
         if (x < -30 || x > rw + 30 || y < -30 || y > rh + 30) continue;
-        const tw = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(t * 2.4 + partsObj.ffPh[i * 2] * 3), 2);
+        const s0 = 0.5 + 0.5 * Math.sin(t * 2.4 + fPh[i2] * 3);
+        const tw = 0.35 + 0.65 * s0 * s0;
         const hf = G.clamp(py / 0.45, 0, 1) * G.clamp((3.8 - py) / 0.7, 0, 1);
-        push(x, y, Math.min(partsObj.ffSz[i] * 5 / z, 8.8), 0, partsObj.ffCol[i * 3], partsObj.ffCol[i * 3 + 1], partsObj.ffCol[i * 3 + 2], ffEnv * tw * hf * 0.85);
+        const sz = fSz[i] * 5 / z;
+        push(x, y, sz < 8.8 ? sz : 8.8, 0, fCol[i3], fCol[i3 + 1], fCol[i3 + 2], ffEnv * tw * hf * 0.85);
       }
     }
     // Gentle floating warm sky lanterns rising from the cabin shore + lake reflections
     const lanEnv = fxState.lanterns ? G.ease(7.6, 11.2, t) : 0;
     if (lanEnv > 0.01) {
-      for (const L of LANTERNS) {
+      for (let i = 0; i < LANTERNS.length; i++) {
+        const L = LANTERNS[i];
         const ly = 0.35 + ((L.y0 + t * L.spd) % 9.2);
         const lx = L.x + Math.sin(t * 0.35 + L.ph) * 1.1;
         const lz = L.z + Math.cos(t * 0.27 + L.ph) * 0.6;
         const fade = G.clamp((ly - 0.35) / 1.0, 0, 1) * G.clamp((9.5 - ly) / 2.2, 0, 1);
-        const [x, y, z] = project([lx, ly, lz], cam);
-        if (z > 2 && x > -40 && x < rw + 40 && y > -40 && y < rh + 40) {
-          const sz = Math.min(L.sz * 22 / z, 11.0);
-          push(x, y, -sz, 0, 1.35, 0.72, 0.26, lanEnv * fade * 0.92);
-          // Warm reflection in the frozen lake ice
-          const [rx, ry, rz] = project([lx, -ly - 0.04, lz], cam);
-          if (rz > 2 && ry > -40 && ry < rh + 40) {
-            push(rx, ry, -sz * 0.85, 0, 1.15, 0.56, 0.22, lanEnv * fade * 0.32 * Math.exp(-ly * 0.22));
+        const dx = lx - ex, dz = lz - ez;
+        const dy1 = ly - ey, z = dx * wx + dy1 * wy + dz * wz;
+        if (z > 2) {
+          const x = ((dx * ux + dy1 * uy + dz * uz) / z * invX + 1) * hw;
+          const y = (1 - (dx * vx + dy1 * vy + dz * vz) / z * invY - G.SHIFT) * hh;
+          if (x > -40 && x < rw + 40 && y > -40 && y < rh + 40) {
+            const sz = Math.min(L.sz * 22 / z, 11.0);
+            push(x, y, -sz, 0, 1.35, 0.72, 0.26, lanEnv * fade * 0.92);
+            const dy2 = -ly - 0.04 - ey, rz = dx * wx + dy2 * wy + dz * wz;
+            if (rz > 2) {
+              const rx = ((dx * ux + dy2 * uy + dz * uz) / rz * invX + 1) * hw;
+              const ry = (1 - (dx * vx + dy2 * vy + dz * vz) / rz * invY - G.SHIFT) * hh;
+              if (ry > -40 && ry < rh + 40) {
+                push(rx, ry, -sz * 0.85, 0, 1.15, 0.56, 0.22, lanEnv * fade * 0.32 * Math.exp(-ly * 0.22));
+              }
+            }
           }
         }
       }
@@ -902,7 +985,6 @@
     const mirLimit = (cfg.mirrorNear + 1) * np;
     gl.useProgram(pIce.prog);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.bindVertexArray(vaoIce);
 
     // Re-sort only when camera moves/turns meaningfully or a new flower blooms (0.00ms when idle!)
     const camMoved = Math.abs(cam.eye[0] - lastSortCamX) + Math.abs(cam.eye[2] - lastSortCamZ)
@@ -945,17 +1027,32 @@
         }
         if (mir > 0) cachedMirLen = n; else cachedMainLen = n;
       }
+      if (mirror > 0.01 && cfg.mirrorNear > 0 && cachedMirLen > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, ordBufMir);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, cachedMirOrd.subarray(0, cachedMirLen * 2));
+      }
+      if (cachedMainLen > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, ordBufMain);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, cachedMainOrd.subarray(0, cachedMainLen * 2));
+      }
     }
 
-    for (const mir of mirPasses) {
-      const n = mir > 0 ? cachedMirLen : cachedMainLen;
-      if (!n) continue;
-      const src = mir > 0 ? cachedMirOrd : cachedMainOrd;
-      gl.bindBuffer(gl.ARRAY_BUFFER, ordBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, src.subarray(0, n * 2));
-      gl.uniform1f(pIce.u.MIR, mir);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, iceVerts, n);
+    // Hardware backface culling kills ~50% of petal triangles before fragment shading!
+    gl.enable(gl.CULL_FACE);
+    if (mirror > 0.01 && cfg.mirrorNear > 0 && cachedMirLen > 0) {
+      gl.frontFace(gl.CW);
+      gl.bindVertexArray(vaoIceMir);
+      gl.uniform1f(pIce.u.MIR, mirror * 1.15);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, iceVerts, cachedMirLen);
     }
+    if (cachedMainLen > 0) {
+      gl.frontFace(gl.CCW);
+      gl.bindVertexArray(vaoIceMain);
+      gl.uniform1f(pIce.u.MIR, 0);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, iceVerts, cachedMainLen);
+    }
+    gl.disable(gl.CULL_FACE);
+    gl.frontFace(gl.CCW);
     gl.blendFunc(gl.ONE, gl.ONE);
   }
 
@@ -975,12 +1072,13 @@
     mouseVX *= 0.88; mouseVY *= 0.88;
     frostV *= 0.955;
 
-    // Heartbeat pulse (intro beats + user-triggered pulses!)
+    // Heartbeat pulse (zero temporary array allocations!)
     let beat = 0, phase = 0;
     let ring = 0, ringLight = 0;
-    const allBeats = G.BEATS.map((b, i) => [b, i === 0 ? 1 : i === 2 ? 52 : i === 1 ? 6 : 9, [1, 0.75, 0.75, 0.62][i]])
-      .concat(extraPulses.map(b => [b, 14, 0.92]));
-    for (const [b, accel, amp] of allBeats) {
+    for (let i = 0; i < G.BEATS.length; i++) {
+      const b = G.BEATS[i];
+      const accel = i === 0 ? 1 : i === 2 ? 52 : i === 1 ? 6 : 9;
+      const amp = i === 0 ? 1 : i < 3 ? 0.75 : 0.62;
       if (t >= b && t < b + 0.95) {
         const ph = (t - b) / 0.95;
         const bt = amp * Math.min(1, (t - b) / 0.06) * (1 - G.ease(0.75, 1, ph));
@@ -990,6 +1088,20 @@
       if (s >= 0 && s < 2.8) {
         const rVal = 0.3 + 1.1 * s + accel * s * s;
         const lVal = amp * Math.exp(-s / 1.2) * G.ease(0, 0.25, s);
+        if (lVal > ringLight) { ring = rVal; ringLight = lVal; }
+      }
+    }
+    for (let i = 0; i < extraPulses.length; i++) {
+      const b = extraPulses[i];
+      if (t >= b && t < b + 0.95) {
+        const ph = (t - b) / 0.95;
+        const bt = 0.92 * Math.min(1, (t - b) / 0.06) * (1 - G.ease(0.75, 1, ph));
+        if (bt > beat) { beat = bt; phase = ph; }
+      }
+      const s = t - b - 0.12;
+      if (s >= 0 && s < 2.8) {
+        const rVal = 0.3 + 1.1 * s + 14 * s * s;
+        const lVal = 0.92 * Math.exp(-s / 1.2) * G.ease(0, 0.25, s);
         if (lVal > ringLight) { ring = rVal; ringLight = lVal; }
       }
     }
@@ -1020,23 +1132,35 @@
     const mirror = G.curve(t, [[3.2, 0.17], [6.2, 0.42]]);
     const grow = G.grown(t);
     const asp = rw / rh;
-    const CR = [pose[0][0], pose[0][3], pose[0][6], pose[0][1], pose[0][4], pose[0][7], pose[0][2], pose[0][5], pose[0][8]];
+    const cr = pose[0];
+    crFlat[0] = cr[0]; crFlat[1] = cr[3]; crFlat[2] = cr[6];
+    crFlat[3] = cr[1]; crFlat[4] = cr[4]; crFlat[5] = cr[7];
+    crFlat[6] = cr[2]; crFlat[7] = cr[5]; crFlat[8] = cr[8];
 
     // 1. World backdrop (scaled buffer -> HDR)
     gl.disable(gl.BLEND);
     gl.bindFramebuffer(gl.FRAMEBUFFER, bgRT.fb);
     gl.viewport(0, 0, bgRT.w, bgRT.h);
     gl.useProgram(pWorld.prog);
-    bindTex(2, hgtRT.tex); gl.uniform1i(pWorld.u.HGT_TEX, 2);
-    bindTex(3, vorRT.tex); gl.uniform1i(pWorld.u.VOR_TEX, 3);
+    bindTex(2, hgtRT.tex);
+    bindTex(3, vorRT.tex);
     gl.uniform3fv(pWorld.u.EYE, cam.eye);
     gl.uniform3fv(pWorld.u.CW_, cam.w);
     gl.uniform3fv(pWorld.u.CU, cam.u);
     gl.uniform3fv(pWorld.u.CV, cam.v);
     gl.uniform3fv(pWorld.u.CC, pose[1]);
     gl.uniform2f(pWorld.u.RES, bgRT.w, bgRT.h);
+    const lp = G.TAU * t / 29.0;
+    let metActive = 0;
+    for (let i = 0; i < 3; i++) if (wishes[i].active) { metActive = 1; break; }
+    if (!metActive && t >= 10.6) {
+      const p0 = (t - 10.6) % 7.6;
+      const p1 = t >= 15.8 ? (t - 15.8) % 11.4 : 99;
+      if (p0 <= 1.5 || p1 <= 1.5) metActive = 1;
+    }
     gl.uniform1f(pWorld.u.ASP, asp); gl.uniform1f(pWorld.u.TF, G.TAN); gl.uniform1f(pWorld.u.SHY, G.SHIFT);
-    gl.uniform1f(pWorld.u.A, aurora); gl.uniform1f(pWorld.u.LOW, night); gl.uniform1f(pWorld.u.LP, G.TAU * t / 29.0);
+    gl.uniform1f(pWorld.u.A, aurora); gl.uniform1f(pWorld.u.LOW, night);
+    gl.uniform2f(pWorld.u.AU_Q, Math.cos(lp), Math.sin(lp));
     gl.uniform1f(pWorld.u.RING, ring); gl.uniform1f(pWorld.u.RA, ringLight);
     gl.uniform1f(pWorld.u.T, t); gl.uniform1f(pWorld.u.WARM, win); gl.uniform1f(pWorld.u.GLOW, spill);
     gl.uniform1f(pWorld.u.BA, beat); gl.uniform1f(pWorld.u.WIND, windFactor);
@@ -1044,6 +1168,7 @@
     gl.uniform1f(pWorld.u.uCloudsOn, fxState.clouds ? 1 : 0);
     gl.uniform1f(pWorld.u.uShaftsOn, fxState.shafts ? 1 : 0);
     gl.uniform1f(pWorld.u.uMeteorsOn, fxState.meteors ? 1 : 0);
+    gl.uniform1f(pWorld.u.uMetActive, metActive);
     gl.uniform1f(pWorld.u.uRealism, cfg.realism);
     gl.uniform3fv(pWorld.u.AU1, curAu1); gl.uniform3fv(pWorld.u.AU2, curAu2);
     gl.uniform3fv(pWorld.u.AU3, curAu3); gl.uniform3fv(pWorld.u.SKYTINT, curSky);
@@ -1064,7 +1189,7 @@
     gl.bindFramebuffer(gl.FRAMEBUFFER, hdrRT.fb);
     gl.viewport(0, 0, rw, rh);
     gl.useProgram(pQuad.prog);
-    bindTex(0, bgRT.tex); gl.uniform1i(pQuad.u.S, 0);
+    bindTex(0, bgRT.tex);
     drawQuad();
 
     // 2. Ray-traced crystal (tight scissor box, only during crystal intro!)
@@ -1082,7 +1207,7 @@
         gl.uniform3fv(pGem.u.CU, cam.u);
         gl.uniform3fv(pGem.u.CV, cam.v);
         gl.uniform3fv(pGem.u.CC, pose[1]);
-        gl.uniformMatrix3fv(pGem.u.CR, false, CR);
+        gl.uniformMatrix3fv(pGem.u.CR, false, crFlat);
         gl.uniform1f(pGem.u.ASP, asp); gl.uniform1f(pGem.u.TF, G.TAN); gl.uniform1f(pGem.u.SHY, G.SHIFT);
         gl.uniform1f(pGem.u.HI, 1.0); gl.uniform1f(pGem.u.SOL, solid);
         gl.uniform1f(pGem.u.MK, 0.30); gl.uniform1f(pGem.u.SA, shardIce);
@@ -1103,13 +1228,11 @@
     gl.bindVertexArray(vaoFrost);
     gl.drawArrays(gl.POINTS, 0, frostCount);
 
-    // 4. Translucent frosted ice petals (hero + 336 field flowers)
+    // 4. Translucent frosted ice petals (hero + full 360° field flowers)
     if (t > 0.7) {
       gl.useProgram(pIce.prog);
-      bindTex(0, trisTex); gl.uniform1i(pIce.u.T_TRIS, 0);
-      bindTex(1, poseTex); gl.uniform1i(pIce.u.T_POSE, 1);
-      bindTex(2, fieldTex); gl.uniform1i(pIce.u.T_FIELD, 2);
-      bindTex(3, partsTex); gl.uniform1i(pIce.u.T_PARTS, 3);
+      bindTex(0, trisTex); bindTex(2, fieldTex); bindTex(3, partsTex);
+      gl.uniform4fv(pIce.u.uPose, poseData);
       gl.uniform3fv(pIce.u.EYE, cam.eye); gl.uniform3fv(pIce.u.CW_, cam.w);
       gl.uniform3fv(pIce.u.CU, cam.u); gl.uniform3fv(pIce.u.CV, cam.v); gl.uniform3fv(pIce.u.HP, heart);
       gl.uniform1f(pIce.u.ASP, asp); gl.uniform1f(pIce.u.TF, G.TAN); gl.uniform1f(pIce.u.SHY, G.SHIFT);
@@ -1119,47 +1242,88 @@
       drawIce(t, cam, mirror);
     }
 
-    // 5. Shimmering ice grains (crystal dust, hero flower, 336 field flowers)
+    // 5a. Shimmering hero/crystal grains (pGrain: MODE 0/1)
     gl.useProgram(pGrain.prog);
-    bindTex(1, poseTex); gl.uniform1i(pGrain.u.T_POSE, 1);
-    bindTex(2, fieldTex); gl.uniform1i(pGrain.u.T_FIELD, 2);
+    gl.uniform4fv(pGrain.u.uPose, poseData);
     gl.uniform3fv(pGrain.u.EYE, cam.eye); gl.uniform3fv(pGrain.u.CW_, cam.w);
     gl.uniform3fv(pGrain.u.CU, cam.u); gl.uniform3fv(pGrain.u.CV, cam.v);
     gl.uniform3fv(pGrain.u.HP, heart); gl.uniform3fv(pGrain.u.CC, pose[1]);
-    gl.uniformMatrix3fv(pGrain.u.CR, false, CR);
+    gl.uniformMatrix3fv(pGrain.u.CR, false, crFlat);
     gl.uniform1f(pGrain.u.ASP, asp); gl.uniform1f(pGrain.u.TF, G.TAN); gl.uniform1f(pGrain.u.SHY, G.SHIFT);
     gl.uniform1f(pGrain.u.T, t); gl.uniform1f(pGrain.u.GROW, grow);
     gl.uniform1f(pGrain.u.BA, beat); gl.uniform1f(pGrain.u.PH, phase); gl.uniform1f(pGrain.u.HI, glow);
-    gl.uniform1f(pGrain.u.RING, ringLight > 0.015 ? ring : -50);
     gl.uniform1f(pGrain.u.SOL, solid); gl.uniform1f(pGrain.u.OPN, opened);
     gl.uniform1f(pGrain.u.GAIN, cfg.gain); gl.uniform1f(pGrain.u.PSIZE, cfg.ps);
 
     const dim = G.curve(t, [[3.9, 1.0], [6.2, 0.66]]);
     gl.bindVertexArray(vaoGrain);
-    for (const [mode, on] of [[0, t < 1.7], [1, t > 0.62]]) {
-      if (!on) continue;
-      gl.uniform1i(pGrain.u.MODE, mode);
-      gl.uniform1f(pGrain.u.WGT, dim);
-      for (const mir of [0, mirror]) {
-        gl.uniform1f(pGrain.u.MIR, mir);
-        gl.drawArrays(gl.POINTS, 0, grains.totalGrains);
-      }
+    if (t < 1.7) {
+      gl.uniform1i(pGrain.u.MODE, 0); gl.uniform1f(pGrain.u.WGT, dim);
+      gl.uniform1f(pGrain.u.MIR, 0); gl.drawArrays(gl.POINTS, 0, grains.totalGrains);
+      if (mirror > 0.01) { gl.uniform1f(pGrain.u.MIR, mirror); gl.drawArrays(gl.POINTS, 0, grains.totalGrains); }
     }
+    if (t > 0.62) {
+      const heroVerts = t > 3.1 ? grains.petalGrainsCount : grains.totalGrains;
+      gl.uniform1i(pGrain.u.MODE, 1); gl.uniform1f(pGrain.u.WGT, dim);
+      gl.uniform1f(pGrain.u.MIR, 0); gl.drawArrays(gl.POINTS, 0, heroVerts);
+      if (mirror > 0.01) { gl.uniform1f(pGrain.u.MIR, mirror); gl.drawArrays(gl.POINTS, 0, heroVerts); }
+    }
+
+    // 5b. Ultra-slim field flower grains (pField: 56B stride + CPU 360° frustum cull = -60% verts!)
     if (t > G.BEATS[0]) {
+      gl.useProgram(pField.prog);
+      bindTex(2, fieldTex);
+      gl.uniform4fv(pField.u.uPose, poseData);
+      gl.uniform3fv(pField.u.EYE, cam.eye); gl.uniform3fv(pField.u.CW_, cam.w);
+      gl.uniform3fv(pField.u.CU, cam.u); gl.uniform3fv(pField.u.CV, cam.v);
+      gl.uniform1f(pField.u.ASP, asp); gl.uniform1f(pField.u.TF, G.TAN); gl.uniform1f(pField.u.SHY, G.SHIFT);
+      gl.uniform1f(pField.u.T, t); gl.uniform1f(pField.u.RING, ringLight > 0.015 ? ring : -50);
+      gl.uniform1f(pField.u.PSIZE, cfg.ps);
       gl.bindVertexArray(vaoField);
-      gl.uniform1i(pGrain.u.MODE, 2);
+      gl.bindBuffer(gl.ARRAY_BUFFER, fIdxBuf);
+      const ex = cam.eye[0], ey = cam.eye[1], ez = cam.eye[2];
+      const wx = cam.w[0], wy = cam.w[1], wz = cam.w[2];
+      const ux = cam.u[0], uy = cam.u[1], uz = cam.u[2];
+      const fTan = asp * G.TAN * 1.18;
+      // Single non-overlapping frustum-cull upload for all tiers (zero ANGLE D3D11 stall!)
+      let totalVis = 0;
+      const tierOffsets = [], tierCounts = [], tierVerts = [];
       let firstIdx = 0;
       for (let tier = 0; tier < cfg.field.length; tier++) {
         const [num, nVerts] = cfg.field[tier];
-        const count = Math.min(num, field.count - firstIdx);
-        gl.uniform1i(pGrain.u.BASE, firstIdx);
-        gl.uniform1f(pGrain.u.WGT, grains.totalGrains / nVerts);
-        const mirs = tier === 0 ? [0, mirror] : [0];
-        for (const mir of mirs) {
-          gl.uniform1f(pGrain.u.MIR, mir);
-          gl.drawArraysInstanced(gl.POINTS, 0, nVerts, count);
+        const endIdx = Math.min(firstIdx + num, field.count);
+        const startOff = totalVis;
+        for (let k = firstIdx; k < endIdx; k++) {
+          if (field.born[k] > t) continue;
+          const qx = field.pos[k * 3] - ex;
+          const qy = 0.2 - ey;
+          const qz = field.pos[k * 3 + 2] - ez;
+          const fz = qx * wx + qy * wy + qz * wz;
+          if (fz < -0.8) continue;
+          const fx = Math.abs(qx * ux + qy * uy + qz * uz);
+          if (fx > (fz > 0.5 ? fz : 0.5) * fTan + field.rad[k] * 1.15) continue;
+          fIdxPool[totalVis++] = k;
         }
-        firstIdx += count;
+        tierOffsets.push(startOff);
+        tierCounts.push(totalVis - startOff);
+        tierVerts.push(nVerts);
+        firstIdx = endIdx;
+      }
+      if (totalVis > 0) {
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, fIdxPool.subarray(0, totalVis));
+        for (let tier = 0; tier < cfg.field.length; tier++) {
+          const visN = tierCounts[tier];
+          if (!visN) continue;
+          const nVerts = tierVerts[tier];
+          gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 4, tierOffsets[tier] * 4);
+          gl.uniform1f(pField.u.WGT, grains.totalGrains / nVerts);
+          gl.uniform1f(pField.u.MIR, 0);
+          gl.drawArraysInstanced(gl.POINTS, 0, nVerts, visN);
+          if (tier === 0 && cfg.mirrorNear > 0 && mirror > 0.01) {
+            gl.uniform1f(pField.u.MIR, mirror);
+            gl.drawArraysInstanced(gl.POINTS, 0, nVerts, visN);
+          }
+        }
       }
     }
 
@@ -1172,12 +1336,11 @@
       gl.drawArrays(gl.POINTS, 0, spN);
     }
 
-    // 7. HDR Bloom (fast skip on Smooth/Balanced) + filmic tone mapping directly to canvas
+    // 7. HDR Bloom (4-tap dual filter + fast skip on Smooth..Ultra) + filmic tone mapping
     gl.disable(gl.BLEND);
     let src = hdrRT;
     const bloomStart = cfg.fastBloom ? 1 : 0;
     gl.useProgram(pDown.prog);
-    gl.uniform1i(pDown.u.S, 0);
     for (let i = bloomStart; i < mipRT.length; i++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, mipRT[i].fb);
       gl.viewport(0, 0, mipRT[i].w, mipRT[i].h);
@@ -1186,7 +1349,7 @@
       src = mipRT[i];
     }
     gl.useProgram(pUp.prog);
-    gl.uniform1i(pUp.u.S, 0); gl.uniform1i(pUp.u.B, 1); gl.uniform1f(pUp.u.K, cfg.fastBloom ? 0.68 : 0.62);
+    gl.uniform1f(pUp.u.K, cfg.fastBloom ? 0.68 : 0.62);
     for (let i = 5; i >= bloomStart; i--) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, blurRT[i].fb);
       gl.viewport(0, 0, blurRT[i].w, blurRT[i].h);
@@ -1198,8 +1361,8 @@
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, dispW, dispH);
     gl.useProgram(pFinal.prog);
-    bindTex(0, hdrRT.tex); gl.uniform1i(pFinal.u.S, 0);
-    bindTex(1, src.tex); gl.uniform1i(pFinal.u.B, 1);
+    bindTex(0, hdrRT.tex);
+    bindTex(1, src.tex);
     gl.uniform1f(pFinal.u.uFrostV, frostV);
     gl.uniform1f(pFinal.u.uExposure, exposure);
     gl.uniform1f(pFinal.u.uBloomK, bloomK);

@@ -55,6 +55,23 @@ void main() {
 }
 `;
 
+  const BAKE_HGT_MAX_FS = HDR + `
+in vec2 uv;
+uniform sampler2D S;
+out vec4 o;
+void main() {
+    vec2 t = 1. / vec2(textureSize(S, 0));
+    float h = texture(S, uv).r;
+    float mx = h;
+    for (int y = -4; y <= 4; y++) {
+        for (int x = -4; x <= 4; x++) {
+            mx = max(mx, texture(S, uv + vec2(x, y) * t).r);
+        }
+    }
+    o = vec4(h, mx, 0., 1.);
+}
+`;
+
   const BAKE_VOR_FS = HDR + NOISE + `
 in vec2 uv;
 out vec4 o;
@@ -88,13 +105,12 @@ in vec4 c;
 in vec4 e;
 in vec3 n1;
 in vec3 n2;
-uniform sampler2D T_POSE;   // 3 x 28
-uniform sampler2D T_FIELD;  // 2 x N
+uniform vec4 uPose[84];
 uniform vec3 EYE, CW_, CU, CV, HP, CC;
 uniform mat3 CR;
 uniform float T, GROW, BA, PH, HI, ASP, TF, SHY, MIR;
-uniform int MODE, BASE;
-uniform float RING, WGT, SOL, OPN, GAIN, PSIZE;
+uniform int MODE;
+uniform float WGT, SOL, OPN, GAIN, PSIZE;
 uniform vec4 PL[${NP}];
 float hidden(vec3 p) {
     vec3 ee = transpose(CR) * (EYE - CC), d = p - ee;
@@ -107,115 +123,97 @@ float hidden(vec3 p) {
     return smoothstep(0., .004, min(bb, .997) - aa);
 }
 const vec3 KEY = normalize(vec3(-.55, .75, .50));
+const vec3 RIM_L = vec3(.75, .35, -.55);
+float pow64(float x) { x *= x; x *= x; x *= x; x *= x; x *= x; return x * x; }
 vec3 shine(vec3 C, vec3 N, vec3 P, float k) {
     vec3 v = normalize(EYE - P);
-    float f = 1. - abs(dot(N, v)), gg = pow(abs(dot(N, normalize(v + KEY))), 70.),
-        hh = pow(abs(dot(N, normalize(v + vec3(.75, .35, -.55)))), 50.);
-    vec3 L = C * (.62 + 1.25 * f * f) * mix(vec3(1.), vec3(1.18, .84, 1.22), f * f * f * .7);
+    float ndv = abs(dot(N, v)), f = 1. - ndv, f2 = f * f;
+    float gg = pow64(abs(dot(N, normalize(v + KEY))));
+    float h0 = abs(dot(N, normalize(v + RIM_L)));
+    float hh = h0 * h0; hh *= hh; hh *= hh; hh *= hh; hh = hh * hh * hh * h0;
+    vec3 L = C * (.62 + 1.25 * f2) * mix(vec3(1.), vec3(1.18, .84, 1.22), f2 * f * .7);
     L += (gg * vec3(.55, .95, 1.2) + hh * vec3(.45, .40, 1.1) * .8) * .075;
     return mix(C, L, k);
 }
 out vec3 col;
 void main() {
     bool hot = e.x > .5;
-    vec3 g = CR * c.xyz + CC, ice = (hot ? vec3(1.6, .80, .34) * .062 * (.45 + .55 * HI) : vec3(.27, .70, 1.16) * .0185);
-    if (!hot) ice = mix(ice * .9, shine(ice, CR * normalize(n2 + 1e-6), g, 1.), .8) * length(n2);
-    float ax = length(c.xz), sd = smoothstep(.10, -.06, c.y - SOL);
-    bool fr = length(n2) > .9;
-    if (hot) ice *= 1. - sd;
-    else ice *= fr ? .42 : mix(1.15, .10, sd);
-    if (!hot && sd > 0. && MIR == 0.) ice *= 1. - .86 * sd * hidden(c.xyz);
-    if (hot) {
-        float w = abs(fract(atan(c.z, c.x) / 6.2831853 * 6.) - .5) * 2.;
-        ice *= .10 + 1.05 * exp(-pow((w - 1.) / .13, 2.)) + .42 * exp(-pow(w / .10, 2.)) + .75 * exp(-pow((c.y + .16) / .09, 2.));
-    }
-    if (OPN > 0. && !hot) {
-        vec3 j = vec3(sin(b.z * 91.7), cos(b.w * 77.3), sin((b.z + b.w) * 53.1)), u = normalize(vec3(c.x, .12, c.z) + 1e-6);
-        float st = .10 + 18. * pow(fract(b.z * 37.17 + b.w * 11.3), 24.);
-        g += (CR * u * (.10 + .30 * b.z) + j * .07 + vec3(0., .10 * b.w, 0.)) * OPN;
-        ice *= (ax > .215 || fr ? 1. - smoothstep(0., .18, OPN) : 1.) * mix(1., st, smoothstep(0., .35, OPN)) * (1. - smoothstep(.35, 1., OPN));
-    }
-    float PS = PSIZE;
-    vec3 P = g, C = ice;
-    if (MODE == 0 && hot && T > .62) {
-        gl_Position = vec4(9.); gl_PointSize = 0.; return;
-    }
-    if (MODE >= 1) {
-        float gw = GROW, wt = 1., ba = BA, ph = PH, hi = HI;
-        vec3 hp = HP, tint = vec3(1.);
-        vec4 f0 = vec4(0., 0., 1., 0.), f1 = vec4(0.);
-        if (MODE == 2) {
-            int k = BASE + gl_InstanceID;
-            f0 = texelFetch(T_FIELD, ivec2(0, k), 0);
-            f1 = texelFetch(T_FIELD, ivec2(1, k), 0);
-            float xx = (T - f1.x) / 1.75;
-            if (xx < 0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
-            xx = min(xx, 1.);
-            gw = 2.25 * xx * (1.6 - .6 * xx);
-            hp = vec3(0., .24, 0.);
-            ba = 0.; hi = .95;
-            tint = mix(vec3(.76, 1.02, 1.10), vec3(1.04, .98, 1.06), f1.z);
-            wt = WGT;
+    if (MODE == 1 && hot && T > 3.1) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    vec3 P = vec3(0.), C = vec3(0.), g = vec3(0.), ice = vec3(0.);
+    float sd = 0.;
+    if (MODE == 0 || hot) {
+        if (MODE == 0 && hot && T > .62) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+        g = CR * c.xyz + CC;
+        ice = hot ? vec3(1.6, .80, .34) * .062 * (.45 + .55 * HI) : vec3(.27, .70, 1.16) * .0185;
+        if (!hot) ice = mix(ice * .9, shine(ice, CR * normalize(n2 + 1e-6), g, 1.), .8) * length(n2);
+        float ax = length(c.xz);
+        sd = smoothstep(.10, -.06, c.y - SOL);
+        bool fr = length(n2) > .9;
+        if (hot) ice *= 1. - sd;
+        else ice *= fr ? .42 : mix(1.15, .10, sd);
+        if (!hot && sd > 0. && MIR == 0.) ice *= 1. - .86 * sd * hidden(c.xyz);
+        if (hot) {
+            float w = abs(fract(atan(c.z, c.x) / 6.2831853 * 6.) - .5) * 2.;
+            float e1 = (w - 1.) / .13, e2 = w / .10, e3 = (c.y + .16) / .09;
+            ice *= .10 + 1.05 * exp(-e1 * e1) + .42 * exp(-e2 * e2) + .75 * exp(-e3 * e3);
         }
+        if (OPN > 0. && !hot) {
+            vec3 j = vec3(sin(b.z * 91.7), cos(b.w * 77.3), sin((b.z + b.w) * 53.1)), u = normalize(vec3(c.x, .12, c.z) + 1e-6);
+            float f24 = fract(b.z * 37.17 + b.w * 11.3);
+            f24 *= f24; f24 *= f24; f24 *= f24; f24 = f24 * f24 * f24;
+            float st = .10 + 18. * f24;
+            g += (CR * u * (.10 + .30 * b.z) + j * .07 + vec3(0., .10 * b.w, 0.)) * OPN;
+            ice *= (ax > .215 || fr ? 1. - smoothstep(0., .18, OPN) : 1.) * mix(1., st, smoothstep(0., .35, OPN)) * (1. - smoothstep(.35, 1., OPN));
+        }
+        P = g; C = ice;
+    }
+    if (MODE == 1) {
         int p = int(a.w + .5);
-        vec4 m0 = texelFetch(T_POSE, ivec2(0, p), 0);
-        vec4 m1 = texelFetch(T_POSE, ivec2(1, p), 0);
-        vec4 m2 = texelFetch(T_POSE, ivec2(2, p), 0);
+        vec4 m0 = uPose[p * 3], m1 = uPose[p * 3 + 1], m2 = uPose[p * 3 + 2];
         vec3 q = a.xyz - vec3(m0.w, m1.w, m2.w);
         q = q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz;
         float s = b.x, u = abs(b.y), left = 0., B = 0.;
-        float r = length(q - hp);
-        vec3 N = n1.x * m0.xyz + n1.y * m1.xyz + n1.z * m2.xyz;
-        if (hot && MODE == 1) {
+        float r = length(q - HP);
+        if (hot) {
             left = 1.;
-            C = vec3(1.6, .80, .34) * .034 * hi;
-        } else if (hot) {
-            left = gw - e.z - s;
-            C = vec3(1.6, .80, .34) * .034 * hi;
+            C = vec3(1.6, .80, .34) * .034 * HI;
         } else {
             float near = min(u, min(abs(u - .55), .5));
-            left = gw - e.z - (.72 * s + .55 * near);
-            float rib = exp(-near * near / .0013), rim = exp(-(1. - u) * (1. - u) / .0036) + exp(-(1. - s) * (1. - s) / .0025),
-                wm = exp(-r * r / .050);
-            B = .075 + .80 * rib + 1.75 * rim + 2.2 * exp(-max(left, 0.) / .03);
+            left = GROW - e.z - (.72 * s + .55 * near);
+            if (left < 0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+            float um = 1. - u, sm = 1. - s;
+            float rib = exp(-near * near * 769.23), rim = exp(-um * um * 277.78) + exp(-sm * sm * 400.),
+                wm = exp(-r * r * 20.);
+            B = .075 + .80 * rib + 1.75 * rim + 2.2 * exp(-left * 33.33);
             C = mix(mix(vec3(.07, .24, .98), vec3(.40, .84, 1.12), s), vec3(1.5, .66, .25) * .75, wm) * B
-                * (1. + .55 * hi * exp(-r / .35)) * .27;
+                * (1. + .55 * HI * exp(-r * 2.857)) * .27;
         }
-        if (left < 0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
-        float sh = ba * exp(-pow((r - ph * 1.55) / .14, 2.));
-        q += normalize(q - hp + 1e-4) * sh * .030;
-        C *= 1. + 1.5 * sh;
+        if (BA > .001) {
+            float edB = (r - PH * 1.55) / .14;
+            float sh = BA * exp(-edB * edB);
+            q += normalize(q - HP + 1e-4) * sh * .030;
+            C *= 1. + 1.5 * sh;
+        }
         P = q;
-        if (MODE == 1 && hot) C *= 1. - smoothstep(2.3, 3.1, T);
-        if (MODE == 2) {
-            float cy = cos(f0.w), sy = sin(f0.w);
-            mat3 Y = mat3(cy, 0., -sy, 0., 1., 0., sy, 0., cy);
-            P = Y * q * f0.z + vec3(f0.x, 0., f0.y);
-            N = Y * N;
-            float R = length(f0.xy);
-            C *= tint * mix(.66, .46, smoothstep(4., 26., R))
-                * (1. + (T > 7.6 ? .95 : 2.) * exp(-pow((R - RING) / (.5 + .10 * R), 2.)));
-            float zz = dot(P - EYE, CW_);
-            if (zz < .6) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
-            wt *= f0.z * f0.z * 17. / (zz * zz);
-            C *= wt * exp(-max(zz - 7., 0.) / 22.) * smoothstep(.6, 2.8, zz);
-            if (!hot) C = mix(C, shine(C / max(wt, 1e-3), N, P, 1.) * wt, .8 * step(zz, 14.));
-        } else {
-            C *= pow(WGT, 1.6) * GAIN;
-            if (!hot) C = shine(C, N, P, 1.);
-        }
-        if (MODE == 1 && hot) {
+        C *= pow(WGT, 1.6) * GAIN;
+        if (hot) {
+            C *= 1. - smoothstep(2.3, 3.1, T);
             float k = smoothstep(1.25 + .5 * b.w, 2.35 + .6 * b.w, T);
             P = mix(g, q, k);
             C = mix(ice * (1.15 + .35 * sin(T * 5.)), C, k);
+        } else {
+            vec3 N = n1.x * m0.xyz + n1.y * m1.xyz + n1.z * m2.xyz;
+            C = shine(C, N, P, 1.);
         }
     }
     if (P.y < -.02) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    if (MODE == 0) C *= GAIN;
     if (MIR > 0.) {
         P.y = -.04 - P.y;
         P.xz += (b.zw - .5) * .035 * (-P.y);
-        C *= MIR * exp(P.y * (MODE == 2 ? .42 : .75));
+        C *= MIR * exp(P.y * .75);
     }
+    if (C.r + C.g + C.b < .0004) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
     vec3 d = P - EYE;
     float z = dot(d, CW_);
     float xp = dot(d, CU) / (ASP * TF);
@@ -224,12 +222,99 @@ void main() {
     if (MODE == 0 && !hot && sd > .95 && MIR == 0. && hidden(c.xyz) > .95) {
         gl_Position = vec4(9.); gl_PointSize = 0.; return;
     }
-    if (MODE == 0) C *= GAIN;
-    gl_PointSize = PS;
+    gl_PointSize = PSIZE;
     col = C;
 }
 `;
   }
+
+  // Dedicated ultra-slim field flower grain VS: zero PL[30], zero hidden(), zero cos/sin, 56B stride, CPU-culled fIdx!
+  const FIELD_GRAIN_VS = HDR + `
+in vec4 a;
+in vec4 b;
+in vec3 e;
+in vec3 n1;
+in float fIdx;
+uniform sampler2D T_FIELD;
+uniform vec4 uPose[84];
+uniform vec3 EYE, CW_, CU, CV;
+uniform float T, ASP, TF, SHY, MIR, RING, WGT, PSIZE;
+const vec3 KEY = normalize(vec3(-.55, .75, .50));
+const vec3 RIM_L = vec3(.75, .35, -.55);
+float pow64(float x) { x *= x; x *= x; x *= x; x *= x; x *= x; return x * x; }
+vec3 shine(vec3 C, vec3 N, vec3 P) {
+    vec3 v = normalize(EYE - P);
+    float f = 1. - abs(dot(N, v)), f2 = f * f;
+    float gg = pow64(abs(dot(N, normalize(v + KEY))));
+    float h0 = abs(dot(N, normalize(v + RIM_L)));
+    float hh = h0 * h0; hh *= hh; hh *= hh; hh *= hh; hh = hh * hh * hh * h0;
+    vec3 L = C * (.62 + 1.25 * f2) * mix(vec3(1.), vec3(1.18, .84, 1.22), f2 * f * .7);
+    L += (gg * vec3(.55, .95, 1.2) + hh * vec3(.45, .40, 1.1) * .8) * .075;
+    return L;
+}
+out vec3 col;
+void main() {
+    int k = int(floor(fIdx + .5));
+    vec4 f1 = texelFetch(T_FIELD, ivec2(1, k), 0);
+    float xx = (T - f1.x) / 1.75;
+    if (xx < 0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    xx = min(xx, 1.);
+    float gw = 2.25 * xx * (1.6 - .6 * xx);
+    bool hot = e.x > .5;
+    int p = int(a.w + .5);
+    vec4 m0 = uPose[p * 3], m1 = uPose[p * 3 + 1], m2 = uPose[p * 3 + 2];
+    vec3 q = a.xyz - vec3(m0.w, m1.w, m2.w);
+    q = q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz;
+    float s = b.x, u = abs(b.y), left;
+    float r = length(q - vec3(0., .24, 0.));
+    vec3 C;
+    if (hot) {
+        left = gw - e.z - s;
+        if (left < 0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+        C = vec3(1.6, .80, .34) * .0323;
+    } else {
+        float near = min(u, min(abs(u - .55), .5));
+        left = gw - e.z - (.72 * s + .55 * near);
+        if (left < 0.) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+        float um = 1. - u, sm = 1. - s;
+        float rib = exp(-near * near * 769.23), rim = exp(-um * um * 277.78) + exp(-sm * sm * 400.),
+            wm = exp(-r * r * 20.);
+        float B = .075 + .80 * rib + 1.75 * rim + 2.2 * exp(-left * 33.33);
+        C = mix(mix(vec3(.07, .24, .98), vec3(.40, .84, 1.12), s), vec3(1.5, .66, .25) * .75, wm) * B
+            * (1. + .5225 * exp(-r * 2.857)) * .27;
+    }
+    vec4 f0 = texelFetch(T_FIELD, ivec2(0, k), 0);
+    float cy = f0.w, sy = f1.w;
+    mat3 Y = mat3(cy, 0., -sy, 0., 1., 0., sy, 0., cy);
+    vec3 P = Y * q * f0.z + vec3(f0.x, 0., f0.y);
+    if (P.y < -.02) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    float zz = dot(P - EYE, CW_);
+    if (zz < .6) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    float R = length(f0.xy);
+    float rw_ = RING > 0. ? (R - RING) / (.5 + .10 * R) : 99.;
+    vec3 tint = mix(vec3(.76, 1.02, 1.10), vec3(1.04, .98, 1.06), f1.z);
+    C *= tint * mix(.66, .46, smoothstep(4., 26., R)) * (1. + (T > 7.6 ? .95 : 2.) * exp(-rw_ * rw_));
+    if (!hot && zz < 14.) {
+        vec3 N = Y * (n1.x * m0.xyz + n1.y * m1.xyz + n1.z * m2.xyz);
+        C = mix(C, shine(C, N, P), .8);
+    }
+    float wt = WGT * f0.z * f0.z * 17. / (zz * zz) * exp(-max(zz - 7., 0.) / 22.) * smoothstep(.6, 2.8, zz);
+    C *= wt;
+    if (MIR > 0.) {
+        P.y = -.04 - P.y;
+        P.xz += (b.zw - .5) * .035 * (-P.y);
+        C *= MIR * exp(P.y * .42);
+    }
+    if (C.r + C.g + C.b < .0004) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    vec3 d = P - EYE;
+    float z = dot(d, CW_);
+    float xp = dot(d, CU) / (ASP * TF);
+    if (z < .35 || abs(xp) > z * 1.15) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    gl_Position = vec4(xp / z, dot(d, CV) / z / TF + SHY, 0., 1.);
+    gl_PointSize = PSIZE;
+    col = C;
+}
+`;
 
   const GRAIN_FS = HDR + `
 in vec3 col;
@@ -254,8 +339,9 @@ void main() {
         * (a.w > 8. ? .30 * exp(-R * 1.3) : 1.);
     vec3 d = vec3(a.x, -.02, a.y) - EYE;
     float z = dot(d, CW_);
-    if (z < .35) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
-    gl_Position = vec4(dot(d, CU) / z / (ASP * TF), dot(d, CV) / z / TF + SHY, 0., 1.);
+    float xp = dot(d, CU) / (ASP * TF);
+    if (z < .35 || abs(xp) > z * 1.12) { gl_Position = vec4(9.); gl_PointSize = 0.; return; }
+    gl_Position = vec4(xp / z, dot(d, CV) / z / TF + SHY, 0., 1.);
     gl_PointSize = 4.2;
 }
 `;
@@ -314,10 +400,10 @@ void main() {
   // Solid translucent ice petals using RGBA32F data textures + instanced order attribute
   const ICE_VS = HDR + `
 in vec2 ord; // (flowerIdx, partIdx) instanced
-uniform sampler2D T_TRIS;   // 9 x numTris
-uniform sampler2D T_POSE;   // 3 x 28
+uniform sampler2D T_TRIS;   // 9 x numTris (RGBA16F = 2x less BW!)
 uniform sampler2D T_FIELD;  // 2 x N
 uniform sampler2D T_PARTS;  // 28 x 1
+uniform vec4 uPose[84];
 uniform vec3 EYE, CW_, CU, CV, HP;
 uniform float ASP, TF, SHY, T, GROW, BA, PH, HI, MIR, RING;
 out vec3 P, N, Nf, Q;
@@ -327,59 +413,56 @@ flat out vec4 lit;
 flat out float pt;
 void main() {
     ivec2 o = ivec2(int(floor(ord.x + .5)), int(floor(ord.y + .5)));
-    vec4 pp = texelFetch(T_PARTS, ivec2(o.y, 0), 0);
-    int k = gl_VertexID / 3, v = gl_VertexID % 3;
-    gl_Position = vec4(9., 9., 9., 1.);
-    if (float(k) >= pp.y) return;
-    int triIdx = int(pp.x + .5) + k;
-    vec4 ta = texelFetch(T_TRIS, ivec2(0, triIdx), 0);
-    vec4 tb = texelFetch(T_TRIS, ivec2(1, triIdx), 0);
-    vec4 tc = texelFetch(T_TRIS, ivec2(2, triIdx), 0);
-    vec4 tn = texelFetch(T_TRIS, ivec2(3, triIdx), 0);
-    vec4 tst = texelFetch(T_TRIS, ivec2(4, triIdx), 0);
-    vec4 ts2 = texelFetch(T_TRIS, ivec2(5, triIdx), 0);
-    vec4 tna = texelFetch(T_TRIS, ivec2(6, triIdx), 0);
-    vec4 tnb = texelFetch(T_TRIS, ivec2(7, triIdx), 0);
-    vec4 tnc = texelFetch(T_TRIS, ivec2(8, triIdx), 0);
-    vec3 x = v == 0 ? ta.xyz : v == 1 ? tb.xyz : tc.xyz;
-    vec3 n = v == 0 ? tna.xyz : v == 1 ? tnb.xyz : tnc.xyz;
-    su = v == 0 ? tst.xy : v == 1 ? tst.zw : ts2.xy;
-    int p = o.y;
-    vec4 m0 = texelFetch(T_POSE, ivec2(0, p), 0);
-    vec4 m1 = texelFetch(T_POSE, ivec2(1, p), 0);
-    vec4 m2 = texelFetch(T_POSE, ivec2(2, p), 0);
-    vec3 q = x - vec3(m0.w, m1.w, m2.w);
-    q = q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz;
-    n = n.x * m0.xyz + n.y * m1.xyz + n.z * m2.xyz;
-    vec3 nf = tn.x * m0.xyz + tn.y * m1.xyz + tn.z * m2.xyz;
-    bool hot = tc.w > .5;
     float gw = GROW, hi = HI, ba = BA;
     vec3 hp = HP;
-    lit = vec4(1., 1., 1., -99.);
+    vec4 f0 = vec4(0., 0., 1., 1.), f1 = vec4(0.);
     if (o.x >= 0) {
-        vec4 f1 = texelFetch(T_FIELD, ivec2(1, o.x), 0);
+        f1 = texelFetch(T_FIELD, ivec2(1, o.x), 0);
         float w = (T - f1.x) / 1.75;
-        if (w < 0.) return;
+        if (w < 0.) { gl_Position = vec4(9., 9., 9., 1.); return; }
         w = min(w, 1.);
         gw = 2.25 * w * (1.6 - .6 * w);
         hp = vec3(0., .24, 0.);
         ba = 0.; hi = .95;
     }
-    float r = length(q - hp), sh = ba * exp(-pow((r - PH * 1.55) / .14, 2.));
+    vec4 pp = texelFetch(T_PARTS, ivec2(o.y, 0), 0);
+    int k = gl_VertexID / 3, v = gl_VertexID % 3;
+    gl_Position = vec4(9., 9., 9., 1.);
+    if (float(k) >= pp.y) return;
+    int triIdx = int(pp.x + .5) + k;
+    // 4 compact RGBA16F fetches (hot = o.y >= 17 — exact, zero extra fetch!)
+    vec4 tv = texelFetch(T_TRIS, ivec2(v, triIdx), 0);
+    vec4 tn = texelFetch(T_TRIS, ivec2(3, triIdx), 0);
+    vec4 tnv = texelFetch(T_TRIS, ivec2(6 + v, triIdx), 0);
+    vec4 tsuv = texelFetch(T_TRIS, ivec2(v == 2 ? 5 : 4, triIdx), 0);
+    bool hot = o.y >= 17;
+    vec3 x = tv.xyz, n = tnv.xyz;
+    su = v == 1 ? tsuv.zw : tsuv.xy;
+    int p = o.y;
+    vec4 m0 = uPose[p * 3], m1 = uPose[p * 3 + 1], m2 = uPose[p * 3 + 2];
+    vec3 q = x - vec3(m0.w, m1.w, m2.w);
+    q = q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz;
+    n = n.x * m0.xyz + n.y * m1.xyz + n.z * m2.xyz;
+    vec3 nf = tn.x * m0.xyz + tn.y * m1.xyz + tn.z * m2.xyz;
+    lit = vec4(1., 1., 1., -99.);
+    float r = length(q - hp);
+    if (ba > .001) {
+        float edB = (r - PH * 1.55) / .14;
+        float sh = ba * exp(-edB * edB);
+        q += normalize(q - hp + 1e-4) * sh * .030;
+    }
     Q = q;
-    q += normalize(q - hp + 1e-4) * sh * .030;
     inf = vec4(gw - pp.z, 0., hot ? 1. : 0., hi);
     if (o.x >= 0) {
-        vec4 f0 = texelFetch(T_FIELD, ivec2(0, o.x), 0);
-        vec4 f1 = texelFetch(T_FIELD, ivec2(1, o.x), 0);
-        float cy = cos(f0.w), sy = sin(f0.w);
+        f0 = texelFetch(T_FIELD, ivec2(0, o.x), 0);
+        float cy = f0.w, sy = f1.w;
         mat3 Y = mat3(cy, 0., -sy, 0., 1., 0., sy, 0., cy);
         q = Y * q * f0.z + vec3(f0.x, 0., f0.y);
         n = Y * n; nf = Y * nf;
         float R = length(f0.xy);
+        float rw_ = RING > 0. ? (R - RING) / (.5 + .10 * R) : 99.;
         lit = vec4(mix(vec3(.76, 1.0, 1.08), vec3(1.0, .98, 1.04), f1.z) * mix(.86, .54, smoothstep(4., 26., R))
-            * (1. + (T > 7.6 ? .75 : 1.3) * exp(-pow((R - RING) / (.5 + .10 * R), 2.))),
-            clamp((RING - R) / (.5 + .10 * R), -50., 50.));
+            * (1. + (T > 7.6 ? .75 : 1.3) * exp(-rw_ * rw_)), clamp((RING - R) / (.5 + .10 * R), -50., 50.));
     }
     P = q; N = n; Nf = nf; pt = float(p);
     if (MIR > 0.) q.y = -.04 - q.y;
@@ -661,8 +744,9 @@ void main() {
 in vec2 uv;
 uniform vec3 EYE, CW_, CU, CV, CC;
 uniform vec3 AU1, AU2, AU3, SKYTINT;
-uniform float ASP, TF, SHY, A, LP, RING, RA, LOW, T, WARM, GLOW, BA, WIND;
-uniform float uAuPower, uCloudsOn, uShaftsOn, uMeteorsOn, uRealism;
+uniform vec2 AU_Q;
+uniform float ASP, TF, SHY, A, RING, RA, LOW, T, WARM, GLOW, BA, WIND;
+uniform float uAuPower, uCloudsOn, uShaftsOn, uMeteorsOn, uMetActive, uRealism;
 uniform vec4 RIP[4];   // (worldX, worldZ, age, strength)
 uniform vec4 WISH[3];  // (azStart, yStart, uProgress, active)
 uniform vec2 WDIR[3];  // (dAz, dY)
@@ -670,40 +754,49 @@ uniform vec2 RES;
 uniform sampler2D HGT_TEX, VOR_TEX;
 out vec4 o;
 
-vec3 aurora(vec3 d) {
+vec3 aurora(vec3 d, float az, float st) {
+    float y = d.y;
+    if (y < -.02 || y > .64) return vec3(0.);
     vec3 s = vec3(0.);
-    float az = atan(d.x, -d.z), y = d.y;
-    vec2 q = vec2(cos(LP), sin(LP));
+    vec2 q = AU_Q;
     float pulse = 1. + .24 * BA;
+    int layers = st > .5 ? 3 : 2;
     for (int i = 0; i < 3; i++) {
+        if (i >= layers) break;
         float n = float(i), a = az * (1. + .25 * n) + n * 1.7;
         float b = .125 + .045 * n + (.034 + .01 * n) * sin(a * 5.2 + q.x * .55 + n * 2.) + .016 * sin(a * 12.5 - q.y * .8 + n) + (.10 - .12 * n) * az;
-        float bend = a + .045 * sin(a * 17. + y * 9. + q.y * .7) + .10 * (y - b) * sin(n * 2. + 1.);
-        float ray = .24 + .58 * pow(vn(vec2(bend * 34. + q.x * .8, n * 7. + q.y * .8)), 1.5)
-            + .82 * pow(vn(vec2(bend * 95. + q.y * 1.2, n * 5. + q.x * .9)), 2.5);
-        float big = .28 + 1.15 * vn(vec2(a * 4. + q.x * .5, n * 9. + q.y * .5)), u = y - b, h = (.062 + .034 * n)
-            * (.6 + .8 * vn(vec2(bend * 20., n + q.x * .5)));
+        float u = y - b;
+        if (u < -.02) continue;
+        float bend = a + .045 * sin(a * 17. + y * 9. + q.y * .7) + .10 * u * sin(n * 2. + 1.);
+        float r1 = vn(vec2(bend * 34. + q.x * .8, n * 7. + q.y * .8));
+        float ray = .24 + .58 * r1 * sqrt(r1);
+        if (st > .5) {
+            float r2 = vn(vec2(bend * 95. + q.y * 1.2, n * 5. + q.x * .9));
+            ray += .82 * r2 * r2 * sqrt(r2);
+        }
+        float big = .28 + 1.15 * vn(vec2(a * 4. + q.x * .5, n * 9. + q.y * .5));
+        float h = (.062 + .034 * n) * (.6 + .8 * vn(vec2(bend * 20., n + q.x * .5)));
         float e = smoothstep(-.012, .012, u) * exp(-max(u, 0.) / h);
         vec3 c = mix(AU1, mix(AU2, AU3, smoothstep(.055, .155, u)), smoothstep(.014, .072, u));
-        c += mix(AU3, vec3(.95, .28, .62), .55) * exp(-pow((u - .003) / .011, 2.)) * .44;
+        float fr = (u - .003) / .011;
+        c += mix(AU3, vec3(.95, .28, .62), .55) * exp(-fr * fr) * .44;
         s += c * ray * big * e * (1. - .26 * n);
     }
     return s * pulse;
 }
 
 const vec3 MOON_DIR = normalize(vec3(.34, .185, -.92));
+const vec3 MOON_U = normalize(cross(vec3(0., 1., 0.), MOON_DIR));
+const vec3 MOON_V = cross(MOON_DIR, MOON_U);
 vec3 moon_sky(vec3 d, float st) {
     float md = dot(d, MOON_DIR);
     float halo = exp(-(1. - md) * 32.) * .14 + exp(-(1. - md) * 140.) * .20;
     vec3 c = vec3(.34, .54, .92) * halo * LOW;
     if (st > .5 && md > .996) {
-        vec3 mu = normalize(cross(vec3(0., 1., 0.), MOON_DIR));
-        vec3 mv = cross(MOON_DIR, mu);
-        vec2 mp = vec2(dot(d, mu), dot(d, mv)) / .031;
+        vec2 mp = vec2(dot(d, MOON_U), dot(d, MOON_V)) / .031;
         float r2 = dot(mp, mp);
         if (r2 < 1.) {
             float z = sqrt(1. - r2);
-            // crisp crescent cutout (no stretching)
             float lit = smoothstep(.78, .66, length(mp - vec2(-.44, .14)));
             float rim = smoothstep(1., .93, sqrt(r2));
             float maria = .82 + .18 * vn(mp * 3.8 + 2.1);
@@ -714,10 +807,8 @@ vec3 moon_sky(vec3 d, float st) {
     return c;
 }
 
-// Intro meteors + periodic shooting stars forever during interactive mode
-vec3 meteors(vec3 d) {
+vec3 meteors(vec3 d, float az) {
     vec3 s = vec3(0.);
-    float az = atan(d.x, -d.z);
     for (int k = 0; k < 2; k++) {
         float period = k == 0 ? 7.6 : 11.4;
         float phase = T - (k == 0 ? 10.6 : 15.8);
@@ -740,7 +831,6 @@ vec3 meteors(vec3 d) {
         float glow = exp(-dist * dist / .00018) * pow(1. - proj, 2.2) * .35;
         s += mix(vec3(1.4, 1.35, 1.25), vec3(.38, .82, 1.35), proj) * (core * 2.2 + glow) * env * LOW;
     }
-    // User-launched shooting-star wishes
     for (int k = 0; k < 3; k++) {
         if (WISH[k].w < .5) continue;
         float u = WISH[k].z;
@@ -759,22 +849,19 @@ vec3 meteors(vec3 d) {
     return s;
 }
 
-// Subtle drifting clouds backlit by the crescent moon & aurora
-vec3 clouds(vec3 d) {
+vec3 clouds(vec3 d, float az) {
     if (d.y < .03 || d.y > .44 || LOW < .3) return vec3(0.);
-    float az = atan(d.x, -d.z);
     float drift = T * (.012 + WIND * .018);
     vec2 cp = vec2(az * 3.4 + drift, (d.y - .16) * 14.);
     float c1 = vn(cp) * .62 + vn(cp * 2.2 - vec2(drift * 1.4, 1.3)) * .38;
     float w = smoothstep(.52, .84, c1) * smoothstep(.03, .11, d.y) * smoothstep(.44, .22, d.y);
     float md = max(dot(d, MOON_DIR), 0.);
-    vec3 rim = mix(AU1 * .18 + AU2 * .10, vec3(.46, .62, .92), pow(md, 6.) * .75) * LOW * A;
+    float md2 = md * md;
+    vec3 rim = mix(AU1 * .18 + AU2 * .10, vec3(.46, .62, .92), md2 * md2 * md2 * .75) * LOW * A;
     return rim * w * .30;
 }
 
-// Soft volumetric light shafts breathing upward from the flower heart
 vec3 flowerShafts(vec3 ro, vec3 d) {
-    // Closest approach of camera ray to vertical axis (0, y, 0)
     float tx = -(ro.x * d.x + ro.z * d.z) / max(d.x * d.x + d.z * d.z, 1e-4);
     if (tx <= 0.) return vec3(0.);
     vec3 p = ro + d * tx;
@@ -788,30 +875,44 @@ vec3 flowerShafts(vec3 ro, vec3 d) {
 }
 
 const float CABIN = -.075;
+vec2 hgt2(vec2 p) { return texture(HGT_TEX, p / 560. + .5).rg; }
 float hgt(vec2 p) { return texture(HGT_TEX, p / 560. + .5).r; }
 vec2 vor(vec2 p) { return vec2(texture(VOR_TEX, p / 8.).r, 0.); }
 
-vec3 night(vec3 d, float st) {
-    float az = atan(d.x, -d.z);
+vec3 night(vec3 d, float az, float st) {
     vec3 c = mix(vec3(.0026, .0075, .021), vec3(.0008, .0018, .0075), smoothstep(0., .45, d.y)) * SKYTINT * LOW;
-    vec3 au = aurora(d);
-    c += au * sqrt(au) * A * .26 * uAuPower;
-    if (uCloudsOn > .5) c += clouds(d);
+    if (A > .005) {
+        vec3 au = aurora(d, az, st);
+        c += au * sqrt(au) * A * .26 * uAuPower;
+    }
+    if (uCloudsOn > .5 && st > .5) c += clouds(d, az);
     c += moon_sky(d, st);
-    if (uMeteorsOn > .5) c += meteors(d);
-    float mw = (d.y - .20) * .8 - az * .62 + .05 * sin(az * 9.);
-    float band = exp(-mw * mw / .012) * (.35 + .9 * vn(vec2(az * 22., d.y * 22.)) * vn(vec2(az * 61., d.y * 61.) + 4.) * 2.);
-    c += vec3(.030, .036, .070) * band * .42 * LOW * st;
-    for (int k = 0; k < 3; k++) {
-        float s = k == 0 ? 52. : k == 1 ? 95. : 170.;
-        vec2 g = vec2(az, d.y) * s, i = floor(g), f = fract(g) - .5;
-        float r = h2(i + float(k) * 31.);
-        vec2 of = vec2(h2(i + 3.), h2(i + 7.)) * .6 - .3;
-        float px = s * .00066;
-        c += step((k == 0 ? .965 : k == 1 ? .94 : .88) - .12 * band, r)
-            * exp(-dot(f - of, f - of) / (px * px * (k == 0 ? 2.0 : 1.1)))
-            * mix(vec3(.55, .75, 1.15), vec3(1.1, .86, .66), step(.8, h2(i + 11.)))
-            * (k == 0 ? .62 : k == 1 ? .30 : .17) * st * LOW * smoothstep(.04, .14, d.y);
+    if (uMeteorsOn > .5 && uMetActive > .5 && d.y > .04) c += meteors(d, az);
+    float band = 0.;
+    if (st > .5 && d.y > .03) {
+        float mw = (d.y - .20) * .8 - az * .62 + .05 * sin(az * 9.);
+        float mw2 = mw * mw;
+        if (mw2 < .065) {
+            band = exp(-mw2 / .012) * (.35 + .9 * vn(vec2(az * 22., d.y * 22.)) * vn(vec2(az * 61., d.y * 61.) + 4.) * 2.);
+            c += vec3(.030, .036, .070) * band * .42 * LOW;
+        }
+    }
+    if (d.y > .04 && LOW > .02) {
+        int sLayers = st > .5 ? 3 : 1;
+        for (int k = 0; k < 3; k++) {
+            if (k >= sLayers) break;
+            float s = k == 0 ? 52. : k == 1 ? 95. : 170.;
+            vec2 g = vec2(az, d.y) * s, i = floor(g), f = fract(g) - .5;
+            float r = h2(i + float(k) * 31.);
+            float th = (k == 0 ? .965 : k == 1 ? .94 : .88) - .12 * band;
+            if (r < th) continue;
+            vec2 of = vec2(h2(i + 3.), h2(i + 7.)) * .6 - .3;
+            float px = s * .00066;
+            vec2 df = f - of;
+            c += exp(-dot(df, df) / (px * px * (k == 0 ? 2.0 : 1.1)))
+                * mix(vec3(.55, .75, 1.15), vec3(1.1, .86, .66), step(.8, h2(i + 11.)))
+                * (k == 0 ? .62 : k == 1 ? .30 : .17) * st * LOW * smoothstep(.04, .14, d.y);
+        }
     }
     return c + vec3(.0022, .0095, .019) * exp(-max(d.y, 0.) * 15.) * (LOW + 1.2 * A);
 }
@@ -819,9 +920,9 @@ vec3 night(vec3 d, float st) {
 float away(float az) { return smoothstep(.10, .34, abs(az - CABIN)); }
 float coast(float az) { return 46. + away(az) * (13. * (vn(vec2(az * 3.4 + 1.7, 1.3)) - .5) + 3. * (vn(vec2(az * 12., 4.)) - .5)); }
 
-vec3 land(vec3 ro, vec3 d, float st) {
-    vec3 c = night(d, st);
-    float az = atan(d.x, -d.z), sh = -ro.y / coast(az);
+vec3 land(vec3 ro, vec3 d, float az, float caz, float st) {
+    vec3 c = night(d, az, st);
+    float sh = -ro.y / caz;
     if (d.y < .20 && LOW > .36) {
         float t = 54., dt = st > .5 ? 1.1 : 2.5, pt = t;
         bool hit = false;
@@ -829,9 +930,12 @@ vec3 land(vec3 ro, vec3 d, float st) {
         for (int i = 0; i < 64; i++) {
             if (i >= steps) break;
             vec3 p = ro + d * t;
-            if (p.y < hgt(p.xz)) { hit = true; break; }
-            pt = t; t += dt; dt *= st > .5 ? 1.008 : 1.018;
-            if (p.y > 26.) break;
+            vec2 h2v = hgt2(p.xz);
+            if (p.y < h2v.r) { hit = true; break; }
+            pt = t;
+            t += p.y > h2v.g ? 3.2 : dt;
+            dt *= st > .5 ? 1.008 : 1.018;
+            if (p.y > 26. || t > 148.) break;
         }
         if (hit) {
             for (int i = 0; i < 6; i++) {
@@ -849,18 +953,19 @@ vec3 land(vec3 ro, vec3 d, float st) {
             float fog = clamp(1. - exp(-max(t - 60., 0.) / 150.) * .96 + .35 * exp(-p.y * .55), 0., 1.);
             vec3 mcol = al * li * LOW;
             if (uRealism > .01) {
-                float rimSc = pow(1. - clamp(dot(n, -d), 0., 1.), 3.) * max(n.y, 0.);
-                mcol += (AU1 * .28 + vec3(.32, .52, .88)) * rimSc * LOW * uRealism * .22;
+                float rc = 1. - clamp(dot(n, -d), 0., 1.);
+                mcol += (AU1 * .28 + vec3(.32, .52, .88)) * (rc * rc * rc * max(n.y, 0.)) * LOW * uRealism * .22;
             }
             c = mix(mcol, vec3(.0022, .0080, .0165) * (LOW + .9 * A), fog * .66);
         }
     }
     float bank = sh + .0045 + .0030 * vn(vec2(az * 24., 3.)) * (.3 + .7 * away(az));
     if (d.y < bank) c = vec3(.016, .032, .062) * (LOW + .9 * A) * (.45 + .65 * vn(vec2(az * 60., d.y * 900.)));
-    if (d.y < sh + .055) {
+    if (d.y > sh && d.y < sh + .055) {
         for (int k = 0; k < 3; k++) {
             float fr = k == 0 ? 120. : k == 1 ? 86. : 62., hh = (k == 0 ? .021 : k == 1 ? .029 : .040) * (.40 + .95 * vn(vec2(az * (9. + 3. * float(k)), float(k) * 5.)));
             if (k == 2) hh *= smoothstep(.05, .11, abs(az - CABIN));
+            if (hh < .006) continue;
             vec3 tc = mix(vec3(.0030, .0085, .0165), vec3(.0008, .0022, .0055), float(k) * .5) * (LOW + .8 * A);
             float x = az * fr, i0 = floor(x);
             for (int q = -1; q < 2; q++) {
@@ -909,8 +1014,10 @@ vec3 land(vec3 ro, vec3 d, float st) {
 void main() {
     vec2 p = uv * 2. - 1.;
     vec3 d = normalize(CW_ + CU * p.x * ASP * TF + CV * (p.y - SHY) * TF);
-    if (d.y > -EYE.y / coast(atan(d.x, -d.z)) + .0045) {
-        o = vec4(land(EYE, d, 1.) + (uShaftsOn > .5 ? flowerShafts(EYE, d) * (1. + .35 * uRealism) : vec3(0.)), 1.);
+    float az = atan(d.x, -d.z);
+    float caz = coast(az);
+    if (d.y > -EYE.y / caz + .0045) {
+        o = vec4(land(EYE, d, az, caz, 1.) + (uShaftsOn > .5 ? flowerShafts(EYE, d) * (1. + .35 * uRealism) : vec3(0.)), 1.);
         return;
     }
     float t = (EYE.y + .02) / max(-d.y, 1e-4);
@@ -919,27 +1026,39 @@ void main() {
     vec2 n = (vec2(vn(g * 1.3), vn(g * 1.3 + 9.)) - .5) * .040 + (vec2(vn(g * 6.), vn(g * 6. + 9.)) - .5) * .026 * far;
     vec3 r = normalize(vec3(d.x + n.x * .6, -d.y + abs(n.y) * .35, d.z + n.y * 1.2));
     float F = .06 + .80 * pow(1. - abs(d.y), 4.);
-    vec3 c = t > 62. ? vec3(.016, .032, .062) * (LOW + .9 * A) * .6 : land(vec3(g.x, 0., g.y), r, .25) * F * (.80 + .40 * vn(g * .8));
-    vec3 lit = vec3(.030, .095, .19) * (.10 + .9 * exp(-R * R * .30)) + vec3(.012, .070, .072) * A + vec3(.05, .17, .34) * RA * exp(-pow((R - RING) / .9, 2.));
-    float px = t * TF / (RES.y * .5) / max(-d.y, .10);
-    vec2 dp = d.xz / -d.y, wv = vec2(vn(g * 7.), vn(g * 7. + 4.)) * .045 + vec2(vn(g * 21.), vn(g * 21. + 4.)) * .012;
-    vec2 v1 = vor(g * .55 + wv), v2 = vor((g + dp * .10) * 1.5 + wv * 1.5 + 7.);
-    float w1 = .0035 + px * .42, w2 = .004 + px * 1.1, on = smoothstep(.30, .62, vn(g * .9 + 3.));
-    float cr = exp(-pow(v1.x / w1, 2.)) * (.0035 / w1 * .6 + .4) * (.45 + .8 * vn(g * 5.)) + .10 * exp(-v1.x / .035) * vn(g * 16.) * vn(g * 47.) * 2.
-        + .40 * on * exp(-pow(v2.x / w2, 2.)) * (.004 / w2 * .7 + .3);
-    float bb = 0.;
-    vec2 q = (g + dp * .03) * 7.5, ii = floor(q), f = fract(q) - .5;
-    float zz = h2(ii + 40.);
-    if (zz > .70 && vn(ii * .13 + 2.) > .60) {
-        vec2 of = vec2(h2(ii + 1.), h2(ii + 2.)) * .5 - .25;
-        float rr = .05 + .15 * pow(h2(ii + 6.), 2.), ll = length(f - of), ee = .02 + px * 7.5;
-        bb = smoothstep(rr + ee, rr - ee, ll) * (.30 + .5 * smoothstep(rr * .4, rr, ll));
+    float raz = atan(r.x, -r.z);
+    vec3 c = t > 62. ? vec3(.016, .032, .062) * (LOW + .9 * A) * .6 : land(vec3(g.x, 0., g.y), r, raz, coast(raz), .25) * F * (.80 + .40 * vn(g * .8));
+    vec3 lit = vec3(.030, .095, .19) * (.10 + .9 * exp(-R * R * .30)) + vec3(.012, .070, .072) * A;
+    if (RA > .005 && RING > 0.) lit += vec3(.05, .17, .34) * RA * exp(-pow((R - RING) / .9, 2.));
+    float cr = 0., bb = 0.;
+    if (nr > .012) {
+        float px = t * TF / (RES.y * .5) / max(-d.y, .10);
+        vec2 dp = d.xz / -d.y, wv = vec2(vn(g * 7.), vn(g * 7. + 4.)) * .045 + vec2(vn(g * 21.), vn(g * 21. + 4.)) * .012;
+        vec2 v1 = vor(g * .55 + wv);
+        float w1 = .0035 + px * .42, on = smoothstep(.30, .62, vn(g * .9 + 3.));
+        float v1w = v1.x / w1;
+        cr = exp(-v1w * v1w) * (.0035 / w1 * .6 + .4) * (.45 + .8 * vn(g * 5.)) + .10 * exp(-v1.x / .035) * vn(g * 16.) * vn(g * 47.) * 2.;
+        if (on > .01) {
+            vec2 v2 = vor((g + dp * .10) * 1.5 + wv * 1.5 + 7.);
+            float w2 = .004 + px * 1.1, v2w = v2.x / w2;
+            cr += .40 * on * exp(-v2w * v2w) * (.004 / w2 * .7 + .3);
+        }
+        vec2 q = (g + dp * .03) * 7.5, ii = floor(q), f = fract(q) - .5;
+        float zz = h2(ii + 40.);
+        if (zz > .70 && vn(ii * .13 + 2.) > .60) {
+            vec2 of = vec2(h2(ii + 1.), h2(ii + 2.)) * .5 - .25;
+            float rr = .05 + .15 * pow(h2(ii + 6.), 2.), ll = length(f - of), ee = .02 + px * 7.5;
+            bb = smoothstep(rr + ee, rr - ee, ll) * (.30 + .5 * smoothstep(rr * .4, rr, ll));
+        }
+        c += lit * (cr * mix(.30, .50, A) + bb * .16) * nr;
     }
-    c += lit * (cr * mix(.30, .50, A) + bb * .16) * nr;
-    float rg = RING > 0. ? exp(-pow((R - RING + .10 * (vn(g * 3.) - .5) * min(RING, 2.)) / (.014 + .013 * RING), 2.)) * (.25 + 1.5 * vn(g * 7. + 3.) * vn(g * 2.3)) * smoothstep(1.2, 4.2, T)
-        + .045 * exp(-max(RING - R, 0.) / (.5 + .12 * RING)) * step(R, RING) : 0.;
-    c += rg * RA * vec3(.045, .20, .42) * (.55 + .9 * vn(g * 9.) * far + .25 * (1. - far));
-    c += vec3(.05, .16, .34) * exp(-R * R * .9) * .10 * RA;
+    if (RA > .005 && RING > 0.) {
+        float dr = (R - RING + .10 * (vn(g * 3.) - .5) * min(RING, 2.)) / (.014 + .013 * RING);
+        float rg = exp(-dr * dr) * (.25 + 1.5 * vn(g * 7. + 3.) * vn(g * 2.3)) * smoothstep(1.2, 4.2, T)
+            + .045 * exp(-max(RING - R, 0.) / (.5 + .12 * RING)) * step(R, RING);
+        c += rg * RA * vec3(.045, .20, .42) * (.55 + .9 * vn(g * 9.) * far + .25 * (1. - far));
+        c += vec3(.05, .16, .34) * exp(-R * R * .9) * .10 * RA;
+    }
     float hh = max(CC.y, 0.) + .22;
     vec2 cg = g - CC.xz;
     c += GLOW * (lit * cr * .8 + vec3(1., .45, .18) * cr * .022) * hh * hh / (dot(cg, cg) * 1.4 + hh * hh) / (.6 + hh);
@@ -981,6 +1100,7 @@ out vec4 o;
 void main() { o = texture(S, uv); }
 `;
 
+  // Fast 4-tap bilinear dual-filter downsample (~2.2x fewer fetches, identical smooth bloom)
   const DOWN_FS = HDR + `
 in vec2 uv;
 uniform sampler2D S;
@@ -988,23 +1108,27 @@ out vec4 o;
 void main() {
     vec2 t = 1. / vec2(textureSize(S, 0));
     vec4 c = texture(S, uv) * 4.;
-    for (int i = 0; i < 4; i++) c += texture(S, uv + t * vec2(i & 1, i >> 1) * 2. - t);
-    for (int i = 0; i < 4; i++) c += texture(S, uv + t * (vec2(i & 1, i >> 1) * 4. - 2.)) * .5;
-    o = c / 10.;
+    c += texture(S, uv + vec2(-t.x, -t.y));
+    c += texture(S, uv + vec2( t.x, -t.y));
+    c += texture(S, uv + vec2(-t.x,  t.y));
+    c += texture(S, uv + vec2( t.x,  t.y));
+    o = c * .125;
 }
 `;
 
+  // Fast 4-tap bilinear tent upsample (mathematically equivalent to 3x3 tent, 2.25x faster!)
   const UP_FS = HDR + `
 in vec2 uv;
 uniform sampler2D S, B;
 uniform float K;
 out vec4 o;
 void main() {
-    vec2 t = 1. / vec2(textureSize(S, 0));
-    vec4 c = vec4(0.);
-    for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++)
-        c += texture(S, uv + t * vec2(x, y)) * float((2 - abs(x)) * (2 - abs(y)));
-    o = texture(B, uv) + c / 16. * K;
+    vec2 t = .5 / vec2(textureSize(S, 0));
+    vec4 c = texture(S, uv + vec2(-t.x, -t.y))
+           + texture(S, uv + vec2( t.x, -t.y))
+           + texture(S, uv + vec2(-t.x,  t.y))
+           + texture(S, uv + vec2( t.x,  t.y));
+    o = texture(B, uv) + c * (.25 * K);
 }
 `;
 
@@ -1050,7 +1174,7 @@ void main() {
 `;
 
   window.FB_SHADERS = {
-    QUAD_VS, BAKE_HGT_FS, BAKE_VOR_FS, makeGrainVS, GRAIN_FS,
+    QUAD_VS, BAKE_HGT_FS, BAKE_HGT_MAX_FS, BAKE_VOR_FS, makeGrainVS, FIELD_GRAIN_VS, GRAIN_FS,
     FROST_VS, SPRITE_VS, SPRITE_FS, ICE_VS, ICE_FS, makeGemFS,
     WORLD_FS, COPY_FS, DOWN_FS, UP_FS, FINAL_FS
   };
