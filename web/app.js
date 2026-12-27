@@ -650,14 +650,15 @@
     btnAudio.textContent = on ? "Sound On" : "Audio";
   }
   if (audio) audio.onStateChange = syncAudioUI;
-  // Smoothly fade in the soundtrack on first user gesture if autoplay was blocked
-  function unlockAudioOnce(e) {
-    if (!audio || audio.started || audio.userMuted) return;
+  // Keep unlocking synchronously on any gesture until browser allows playback
+  function unlockAudioGesture(e) {
+    if (!audio || audio.userMuted || audio.playing) return;
     if (e && e.target === btnAudio) return;
-    audio.startWithFade(2.6);
+    audio.unlockIfBlocked();
   }
-  window.addEventListener("pointerdown", unlockAudioOnce, { once: true, passive: true });
-  window.addEventListener("keydown", unlockAudioOnce, { once: true, passive: true });
+  window.addEventListener("pointerdown", unlockAudioGesture, { passive: true });
+  window.addEventListener("keydown", unlockAudioGesture, { passive: true });
+  window.addEventListener("touchstart", unlockAudioGesture, { passive: true });
 
   function replayIntro() {
     worldTime = 0;
