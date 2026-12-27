@@ -70,7 +70,9 @@
   const btnAudio = document.getElementById("btnAudio");
   const btnSnap = document.getElementById("btnSnap");
   const btnReplay = document.getElementById("btnReplay");
+  const btnAutoScale = document.getElementById("btnAutoScale");
   const btnReset = document.getElementById("btnReset");
+  const gpuInfoEl = document.getElementById("gpuInfo");
   const btnFs = document.getElementById("btnFs");
   const windSlider = document.getElementById("windSlider");
   const windVal = document.getElementById("windVal");
@@ -213,12 +215,20 @@
   const hdrFormat = extHalf ? { internal: gl.RGBA16F, type: gl.HALF_FLOAT, filter: (extLin || extHalf) ? gl.LINEAR : gl.NEAREST }
                             : { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, filter: gl.LINEAR };
 
-  // Detect rough GPU tier for smart auto preset
+  // Detect rough GPU tier for smart auto preset (safe fallback when browser masks GPU name!)
   const dbg = gl.getExtension("WEBGL_debug_renderer_info");
-  const gpuName = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : "WebGL2";
-  const isMobileOrWeak = /android|iphone|ipad|swiftshader|llvmpipe/i.test(gpuName);
-  const isIntegrated = /intel|radeon\(tm\) graphics/i.test(gpuName);
-  let qualityKey = isMobileOrWeak ? "smooth" : isIntegrated ? "balanced" : "high";
+  const gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "WebGL2") : "WebGL2";
+  const isMobileOrWeak = /android|iphone|ipad|swiftshader|llvmpipe|software/i.test(gpuName);
+  const isDiscrete = /nvidia|geforce|rtx|gtx|quadro|radeon rx|apple m[1-9]|metal/i.test(gpuName);
+  let qualityKey = isMobileOrWeak ? "smooth" : isDiscrete ? "high" : "balanced";
+  if (gpuInfoEl) {
+    const clean = gpuName.replace(/^ANGLE \((?:[^,]+,\s*)?([^,(]+).*$/, "$1").trim();
+    gpuInfoEl.textContent = clean.length > 42 ? clean.slice(0, 42) + "…" : clean;
+    gpuInfoEl.title = gpuName;
+  }
+  let autoScale = true;
+  let dynScale = 1.0;
+  let lowFpsStreak = 0, highFpsStreak = 0;
   function syncQualityUI() {
     document.querySelectorAll("#qualityChips .chip").forEach(c => {
       c.classList.toggle("active", c.dataset.q === qualityKey);
@@ -482,8 +492,9 @@
     dispH = Math.max(180, Math.floor(window.innerHeight * dpr));
     canvas.width = dispW;
     canvas.height = dispH;
-    rw = Math.max(320, Math.round(dispW * cfg.rScale / 2) * 2);
-    rh = Math.max(180, Math.round(dispH * cfg.rScale / 2) * 2);
+    const effScale = G.clamp(cfg.rScale * dynScale, 0.48, 1.0);
+    rw = Math.max(320, Math.round(dispW * effScale / 2) * 2);
+    rh = Math.max(180, Math.round(dispH * effScale / 2) * 2);
     rebuildRTs();
   }
   window.addEventListener("resize", () => { if (cfg) resize(); });
@@ -626,8 +637,21 @@
     a.click();
   });
   btnReplay.addEventListener("click", replayIntro);
+  if (btnAutoScale) {
+    btnAutoScale.addEventListener("click", () => {
+      autoScale = !autoScale;
+      btnAutoScale.classList.toggle("active", autoScale);
+      if (!autoScale && dynScale !== 1.0) {
+        dynScale = 1.0;
+        if (cfg) resize();
+      }
+    });
+  }
   btnReset.addEventListener("click", () => {
     windFactor = 1.0; auPower = 1.0; exposure = 1.0; bloomK = 1.0; autoOrbit = false;
+    autoScale = true; dynScale = 1.0; lowFpsStreak = 0; highFpsStreak = 0;
+    if (btnAutoScale) btnAutoScale.classList.add("active");
+    if (cfg) resize();
     windSlider.value = 1.0; windVal.textContent = "1.0×";
     auSlider.value = 1.0; auVal.textContent = "1.0×";
     expSlider.value = 1.0; expVal.textContent = "1.0×";
@@ -644,6 +668,7 @@
     el.addEventListener("click", () => {
       if (qualityKey === el.dataset.q) return;
       qualityKey = el.dataset.q;
+      dynScale = 1.0; lowFpsStreak = 0; highFpsStreak = 0;
       syncQualityUI();
       // Yield 1 tick so the clicked pill highlights immediately before rebuilding buffers
       setTimeout(() => buildSceneAssets(qualityKey), 16);
@@ -1461,6 +1486,11 @@
       lastNow = performance.now();
       fpsTimer = lastNow;
       function tick(now) {
+        if (document.hidden) {
+          lastNow = now;
+          requestAnimationFrame(tick);
+          return;
+        }
         const dt = Math.min(0.05, (now - lastNow) / 1000);
         lastNow = now;
         worldTime += dt;
@@ -1469,8 +1499,32 @@
         renderFrame(worldTime);
         fpsCount++;
         if (now - fpsTimer >= 1000) {
-          badge.textContent = `${Math.round(fpsCount * 1000 / (now - fpsTimer))} FPS`;
+          const fps = fpsCount * 1000 / (now - fpsTimer);
+          badge.textContent = `${Math.round(fps)} FPS`;
           fpsTimer = now; fpsCount = 0;
+          // Auto 60 FPS dynamic internal resolution scaling (preserves all visual effects!)
+          if (autoScale && worldTime > 1.5) {
+            if (fps < 48 && dynScale > 0.56) {
+              lowFpsStreak++;
+              highFpsStreak = 0;
+              if (lowFpsStreak >= 2) {
+                dynScale = Math.max(0.56, Math.round((dynScale - (fps < 32 ? 0.14 : 0.08)) * 100) / 100);
+                lowFpsStreak = 0;
+                resize();
+              }
+            } else if (fps >= 58 && dynScale < 1.0) {
+              highFpsStreak++;
+              lowFpsStreak = 0;
+              if (highFpsStreak >= 5) {
+                dynScale = Math.min(1.0, Math.round((dynScale + 0.06) * 100) / 100);
+                highFpsStreak = 0;
+                resize();
+              }
+            } else {
+              lowFpsStreak = 0;
+              highFpsStreak = 0;
+            }
+          }
         }
         requestAnimationFrame(tick);
       }

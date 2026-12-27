@@ -353,8 +353,13 @@
     <div class="d-row">
       <span class="d-lbl">Scene</span>
       <div class="chips">
+        <button class="chip active" id="btnAutoScale" title="Automatically adjust internal resolution to maintain smooth 60 FPS">Auto 60 FPS</button>
         <button class="chip" id="btnReset">Reset Settings</button>
       </div>
+    </div>
+    <div class="d-row" style="padding-top:2px;">
+      <span class="d-lbl">GPU</span>
+      <span id="gpuInfo" style="font-size:10px;color:var(--muted);text-align:right;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Detecting&hellip;</span>
     </div>
   </div>
 
