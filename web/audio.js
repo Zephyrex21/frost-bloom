@@ -113,7 +113,7 @@
       if (typeof this.onStateChange === "function") this.onStateChange(this.enabled);
     }
 
-    startWithFade(fadeSec = FADE_IN_SEC, delayMs = 2000) {
+    startWithFade(fadeSec = FADE_IN_SEC, delayMs = 3000) {
       if (this.userMuted) return false;
       this._initChimes();
       if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
@@ -167,7 +167,7 @@
       return this.enabled;
     }
 
-    restartWithFade(delayMs = 2000) {
+    restartWithFade(delayMs = 3000) {
       if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = 0; }
       if (!this.enabled || !this.music) return;
       this._fadeTo(0, 0.7, () => {
