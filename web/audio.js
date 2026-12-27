@@ -1,110 +1,178 @@
-// Procedural Web Audio API ambient winter synth for FROST BLOOM
-// Zero external audio files: gentle arctic wind, warm ethereal pad, and crystalline ice chimes.
+// Soundtrack & crystalline interaction chimes for FROST BLOOM
+// Plays web/music.mp3 with silky fade-in / fade-out transitions, seamless loop fades,
+// and subtle procedural ice chimes on Pulse, Ice Ripple, and Wish interactions.
 (function () {
   "use strict";
 
-  const SCALE = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51]; // C5 pentatonic+major sparkle
+  const SCALE = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51];
+  const SONG_URL = "music.mp3";
+  const TARGET_VOL = 0.80;
+  const FADE_IN_SEC = 2.6;
+  const FADE_OUT_SEC = 1.2;
+  const LOOP_FADE_SEC = 3.2;
 
   class FrostAudio {
     constructor() {
       this.ctx = null;
-      this.master = null;
-      this.windGain = null;
-      this.windFilter = null;
-      this.padGain = null;
+      this.chimeMaster = null;
+      this.music = null;
       this.enabled = false;
+      this.userMuted = false;
+      this.started = false;
       this.windLevel = 0.7;
+      this.vol = 0;
+      this.targetVol = 0;
+      this.fadeDur = FADE_IN_SEC;
+      this.fadeRaf = 0;
+      this.lastTick = 0;
+      this.onStateChange = null;
+      this._initMusic();
     }
 
-    init() {
+    _initMusic() {
+      const a = new Audio(SONG_URL);
+      a.preload = "auto";
+      a.loop = false;
+      a.volume = 0;
+      a.crossOrigin = "anonymous";
+      a.addEventListener("timeupdate", () => this._handleLoopFade());
+      a.addEventListener("ended", () => {
+        if (!this.enabled) return;
+        a.currentTime = 0;
+        this.vol = 0;
+        a.volume = 0;
+        a.play().catch(() => {});
+        this._fadeTo(TARGET_VOL, 3.0);
+      });
+      this.music = a;
+
+      document.addEventListener("visibilitychange", () => {
+        if (!this.music) return;
+        if (document.hidden && this.enabled) {
+          this._fadeTo(0, 0.8);
+        } else if (!document.hidden && this.enabled) {
+          if (this.music.paused) this.music.play().catch(() => {});
+          this._fadeTo(TARGET_VOL, 1.8);
+        }
+      });
+    }
+
+    _initChimes() {
       if (this.ctx) return;
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       this.ctx = new AC();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = 0.0;
-      this.master.connect(this.ctx.destination);
+      this.chimeMaster = this.ctx.createGain();
+      this.chimeMaster.gain.value = 0.55;
+      this.chimeMaster.connect(this.ctx.destination);
+    }
 
-      // Soft pink-ish arctic wind via looped noise buffer -> sweeping bandpass filter
-      const len = this.ctx.sampleRate * 4;
-      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      let b0 = 0, b1 = 0, b2 = 0;
-      for (let i = 0; i < len; i++) {
-        const w = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + w * 0.029;
-        b1 = 0.985 * b1 + w * 0.032;
-        b2 = 0.950 * b2 + w * 0.048;
-        data[i] = (b0 + b1 + b2 + w * 0.015) * 0.8;
+    _handleLoopFade() {
+      if (!this.enabled || !this.music || !this.music.duration || isNaN(this.music.duration)) return;
+      const rem = this.music.duration - this.music.currentTime;
+      if (rem <= LOOP_FADE_SEC && rem > 0) {
+        const k = Math.max(0, Math.min(1, rem / LOOP_FADE_SEC));
+        const eased = k * k * (3 - 2 * k);
+        this.vol = TARGET_VOL * eased;
+        this.music.volume = Math.max(0, Math.min(1, this.vol));
+        if (this.fadeRaf) {
+          cancelAnimationFrame(this.fadeRaf);
+          this.fadeRaf = 0;
+        }
       }
-      const windSrc = this.ctx.createBufferSource();
-      windSrc.buffer = buf;
-      windSrc.loop = true;
+    }
 
-      this.windFilter = this.ctx.createBiquadFilter();
-      this.windFilter.type = "bandpass";
-      this.windFilter.frequency.value = 340;
-      this.windFilter.Q.value = 1.6;
+    _fadeTo(target, durationSec, onDone) {
+      this.targetVol = Math.max(0, Math.min(1, target));
+      this.fadeDur = Math.max(0.05, durationSec);
+      if (this.fadeRaf) cancelAnimationFrame(this.fadeRaf);
+      this.lastTick = performance.now();
+      const startVol = this.vol;
+      const startTime = this.lastTick;
+      const step = (now) => {
+        const t = Math.min(1, (now - startTime) / (this.fadeDur * 1000));
+        // Smoothstep S-curve for natural, silky fade-in & fade-out
+        const e = t * t * (3 - 2 * t);
+        this.vol = startVol + (this.targetVol - startVol) * e;
+        if (this.music) this.music.volume = Math.max(0, Math.min(1, this.vol));
+        if (t < 1) {
+          this.fadeRaf = requestAnimationFrame(step);
+        } else {
+          this.fadeRaf = 0;
+          if (this.targetVol === 0 && !this.enabled && this.music) {
+            this.music.pause();
+          }
+          if (onDone) onDone();
+        }
+      };
+      this.fadeRaf = requestAnimationFrame(step);
+    }
 
-      // Gentle LFO breathing the wind filter frequency
-      const lfo = this.ctx.createOscillator();
-      const lfoGain = this.ctx.createGain();
-      lfo.frequency.value = 0.085;
-      lfoGain.gain.value = 170;
-      lfo.connect(lfoGain);
-      lfoGain.connect(this.windFilter.frequency);
-      lfo.start();
+    _notify() {
+      if (typeof this.onStateChange === "function") this.onStateChange(this.enabled);
+    }
 
-      this.windGain = this.ctx.createGain();
-      this.windGain.gain.value = 0.14;
-      windSrc.connect(this.windFilter);
-      this.windFilter.connect(this.windGain);
-      this.windGain.connect(this.master);
-      windSrc.start();
-
-      // Ethereal warm winter pad (quiet fifth chord: C3 + G3 + D4 + E4)
-      this.padGain = this.ctx.createGain();
-      this.padGain.gain.value = 0.055;
-      const padFilter = this.ctx.createBiquadFilter();
-      padFilter.type = "lowpass";
-      padFilter.frequency.value = 620;
-      this.padGain.connect(padFilter);
-      padFilter.connect(this.master);
-
-      [130.81, 196.00, 293.66, 329.63].forEach((freq, i) => {
-        const osc = this.ctx.createOscillator();
-        const og = this.ctx.createGain();
-        osc.type = i % 2 === 0 ? "sine" : "triangle";
-        osc.frequency.value = freq;
-        osc.detune.value = (i - 1.5) * 4.5;
-        og.gain.value = i < 2 ? 0.35 : 0.18;
-        osc.connect(og);
-        og.connect(this.padGain);
-        osc.start();
-      });
+    startWithFade(fadeSec = FADE_IN_SEC) {
+      if (this.userMuted) return false;
+      this._initChimes();
+      if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+      if (!this.music) return false;
+      const p = this.music.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          this.enabled = true;
+          this.started = true;
+          this._fadeTo(TARGET_VOL, fadeSec);
+          this._notify();
+        }).catch(() => {
+          // Autoplay blocked by browser policy until first gesture
+          this.enabled = false;
+          this._notify();
+        });
+      }
+      return this.enabled;
     }
 
     toggle() {
-      if (!this.ctx) this.init();
-      if (!this.ctx) return false;
-      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
-      this.enabled = !this.enabled;
-      const now = this.ctx.currentTime;
-      this.master.gain.cancelScheduledValues(now);
-      this.master.gain.setTargetAtTime(this.enabled ? 0.72 : 0.0, now, 0.35);
+      this._initChimes();
+      if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+      if (!this.enabled) {
+        this.userMuted = false;
+        this.enabled = true;
+        this.started = true;
+        if (this.music) {
+          if (this.music.paused) this.music.play().catch(() => {});
+          this._fadeTo(TARGET_VOL, FADE_IN_SEC);
+        }
+      } else {
+        this.userMuted = true;
+        this.enabled = false;
+        if (this.music) {
+          this._fadeTo(0, FADE_OUT_SEC);
+        }
+      }
+      this._notify();
       return this.enabled;
+    }
+
+    restartWithFade() {
+      if (!this.enabled || !this.music) return;
+      this._fadeTo(0, 0.7, () => {
+        if (!this.enabled) return;
+        this.music.currentTime = 0;
+        this.vol = 0;
+        this.music.volume = 0;
+        this.music.play().catch(() => {});
+        this._fadeTo(TARGET_VOL, 2.6);
+      });
     }
 
     setWind(level) {
       this.windLevel = Math.max(0.1, Math.min(2.2, level));
-      if (!this.ctx || !this.windGain) return;
-      const now = this.ctx.currentTime;
-      this.windGain.gain.setTargetAtTime(0.06 + this.windLevel * 0.11, now, 0.2);
-      this.windFilter.frequency.setTargetAtTime(220 + this.windLevel * 180, now, 0.25);
     }
 
-    chime(freq, gain = 0.08, dur = 2.6, delay = 0) {
-      if (!this.enabled || !this.ctx) return;
+    chime(freq, gain = 0.055, dur = 2.4, delay = 0) {
+      if (!this.enabled || !this.ctx || !this.chimeMaster) return;
       const t = this.ctx.currentTime + delay;
       const osc = this.ctx.createOscillator();
       const osc2 = this.ctx.createOscillator();
@@ -112,7 +180,7 @@
       osc.type = "sine";
       osc2.type = "triangle";
       osc.frequency.setValueAtTime(freq, t);
-      osc2.frequency.setValueAtTime(freq * 2.003, t); // icy harmonic overtone
+      osc2.frequency.setValueAtTime(freq * 2.003, t);
       env.gain.setValueAtTime(0.0001, t);
       env.gain.exponentialRampToValueAtTime(gain, t + 0.018);
       env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
@@ -121,7 +189,7 @@
       osc.connect(env);
       osc2.connect(g2);
       g2.connect(env);
-      env.connect(this.master);
+      env.connect(this.chimeMaster);
       osc.start(t); osc2.start(t);
       osc.stop(t + dur + 0.05); osc2.stop(t + dur + 0.05);
     }
@@ -129,22 +197,22 @@
     pulse() {
       if (!this.enabled) return;
       const base = SCALE[Math.floor(Math.random() * 4)];
-      this.chime(base * 0.5, 0.075, 3.4, 0.0);
-      this.chime(base, 0.055, 2.8, 0.06);
-      this.chime(base * 1.5, 0.036, 2.4, 0.16);
+      this.chime(base * 0.5, 0.048, 3.0, 0.0);
+      this.chime(base, 0.036, 2.5, 0.06);
+      this.chime(base * 1.5, 0.022, 2.1, 0.16);
     }
 
     ripple() {
       if (!this.enabled) return;
       const f = SCALE[Math.floor(Math.random() * SCALE.length)];
-      this.chime(f, 0.055, 2.1, 0.0);
-      this.chime(f * 1.25, 0.028, 1.8, 0.08);
+      this.chime(f, 0.034, 1.9, 0.0);
+      this.chime(f * 1.25, 0.018, 1.6, 0.08);
     }
 
     wish() {
       if (!this.enabled) return;
       [0, 1, 2, 3].forEach((i) => {
-        this.chime(SCALE[4 + (i % 4)] * (i === 3 ? 1.5 : 1.0), 0.038, 1.6, i * 0.075);
+        this.chime(SCALE[4 + (i % 4)] * (i === 3 ? 1.5 : 1.0), 0.024, 1.4, i * 0.075);
       });
     }
   }

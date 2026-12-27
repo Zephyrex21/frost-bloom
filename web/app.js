@@ -613,12 +613,27 @@
     if (e.key === "r" || e.key === "R") replayIntro();
   });
 
+  function syncAudioUI(on) {
+    btnAudio.classList.toggle("active", on);
+    btnAudio.textContent = on ? "Sound On" : "Audio";
+  }
+  if (audio) audio.onStateChange = syncAudioUI;
+  // Smoothly fade in the soundtrack on first user gesture if autoplay was blocked
+  function unlockAudioOnce(e) {
+    if (!audio || audio.started || audio.userMuted) return;
+    if (e && e.target === btnAudio) return;
+    audio.startWithFade(2.6);
+  }
+  window.addEventListener("pointerdown", unlockAudioOnce, { once: true, passive: true });
+  window.addEventListener("keydown", unlockAudioOnce, { once: true, passive: true });
+
   function replayIntro() {
     worldTime = 0;
     interactive = false;
     introDoneHintShown = false;
     extraPulses = [];
     hint.classList.remove("show");
+    if (audio && audio.enabled) audio.restartWithFade();
   }
   btnPulse.addEventListener("click", triggerPulse);
   btnMoodDrawer.addEventListener("click", () => {
@@ -627,8 +642,7 @@
   });
   btnAudio.addEventListener("click", () => {
     const on = audio ? audio.toggle() : false;
-    btnAudio.classList.toggle("active", on);
-    btnAudio.textContent = on ? "Sound On" : "Audio";
+    syncAudioUI(on);
   });
   btnSnap.addEventListener("click", () => {
     // Render crisp clean frame & save PNG wallpaper
@@ -1485,6 +1499,7 @@
       renderFrame(0);
       loader.classList.add("hidden");
       setTimeout(() => { loaderAlive = false; }, 900);
+      if (audio) audio.startWithFade(3.0);
       lastNow = performance.now();
       fpsTimer = lastNow;
       function tick(now) {
