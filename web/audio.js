@@ -1,16 +1,16 @@
 // Soundtrack & crystalline interaction chimes for FROST BLOOM
-// Plays web/music.mp3 by default with a 3s delayed start, silky fade-in / fade-out,
-// seamless loop fades, and gesture-safe autoplay unlocking for Brave/Chrome/Edge/Safari.
+// Plays web/music.mp3 by default, immediately starting at 3.0s (4th second, skipping the first 3s)
+// with silky fade-in / fade-out, seamless loop fades, and gesture-safe autoplay unlocking.
 (function () {
   "use strict";
 
   const SCALE = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51];
   const SONG_URL = "./music.mp3?v=20261227c";
+  const START_OFFSET_SEC = 3.0; // skip first 3 seconds -> start cleanly at the 4th second
   const TARGET_VOL = 0.80;
-  const FADE_IN_SEC = 2.6;
+  const FADE_IN_SEC = 2.2;
   const FADE_OUT_SEC = 1.2;
   const LOOP_FADE_SEC = 3.2;
-  const START_DELAY_MS = 3000;
 
   class FrostAudio {
     constructor() {
@@ -26,9 +26,17 @@
       this.targetVol = 0;
       this.fadeDur = FADE_IN_SEC;
       this.fadeRaf = 0;
-      this.startTimer = 0;
       this.onStateChange = null;
       this._initMusic();
+    }
+
+    _seekToStart() {
+      if (!this.music) return;
+      try {
+        if (this.music.readyState >= 1) {
+          this.music.currentTime = START_OFFSET_SEC;
+        }
+      } catch (_) {}
     }
 
     _initMusic() {
@@ -36,14 +44,19 @@
       a.preload = "auto";
       a.loop = false;
       a.volume = 0;
+      a.addEventListener("loadedmetadata", () => {
+        if (!this.fadedIn && a.currentTime < START_OFFSET_SEC - 0.1) {
+          this._seekToStart();
+        }
+      });
       a.addEventListener("timeupdate", () => this._handleLoopFade());
       a.addEventListener("ended", () => {
         if (!this.enabled || this.userMuted) return;
-        a.currentTime = 0;
+        this._seekToStart();
         this.vol = 0;
         a.volume = 0;
         a.play().catch(() => {});
-        this._fadeTo(TARGET_VOL, 3.0);
+        this._fadeTo(TARGET_VOL, 2.6);
       });
       a.addEventListener("play", () => {
         this.playing = true;
@@ -124,45 +137,36 @@
       if (typeof this.onStateChange === "function") this.onStateChange(this.enabled && !this.userMuted);
     }
 
-    // Call synchronously inside initial load OR user gesture so browser autoplay policy unlocks!
-    startWithFade(fadeSec = FADE_IN_SEC, delayMs = START_DELAY_MS) {
+    // Starts immediately at START_OFFSET_SEC (3.0s) with smooth fade-in (no silent delay!)
+    startWithFade(fadeSec = FADE_IN_SEC) {
       if (this.userMuted || !this.music) return false;
       this.enabled = true;
       this._initChimes();
       if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
 
-      // Already playing & faded in? Nothing to do.
       if (this.playing && !this.music.paused && this.fadedIn) {
         this._notify();
         return true;
       }
 
-      // Immediately invoke play() at volume 0 so we capture the browser's user-gesture permission
+      if (!this.fadedIn && this.music.currentTime < START_OFFSET_SEC - 0.1) {
+        this._seekToStart();
+      }
       this.music.volume = 0;
       this.vol = 0;
       const p = this.music.play();
-      const scheduleFade = () => {
-        this.playing = true;
-        this._notify();
-        if (this.startTimer) clearTimeout(this.startTimer);
-        if (delayMs > 0 && !this.fadedIn) {
-          this.startTimer = setTimeout(() => {
-            this.startTimer = 0;
-            if (this.userMuted || !this.enabled || !this.music) return;
-            try { this.music.currentTime = 0; } catch (_) {}
-            this.fadedIn = true;
-            if (this.music.paused) this.music.play().catch(() => {});
-            this._fadeTo(TARGET_VOL, fadeSec);
-          }, delayMs);
-        } else {
-          this.fadedIn = true;
-          this._fadeTo(TARGET_VOL, fadeSec);
+      const onPlayOk = () => {
+        if (!this.fadedIn && this.music.currentTime < START_OFFSET_SEC - 0.1) {
+          this._seekToStart();
         }
+        this.playing = true;
+        this.fadedIn = true;
+        this._fadeTo(TARGET_VOL, fadeSec);
+        this._notify();
       };
 
       if (p && typeof p.then === "function") {
-        p.then(scheduleFade).catch(() => {
-          // Blocked by browser autoplay policy — will unlock synchronously on next user gesture
+        p.then(onPlayOk).catch(() => {
           this.playing = false;
           this._notify();
         });
@@ -170,24 +174,28 @@
       return this.enabled;
     }
 
-    // Synchronous unlock helper called on pointer/key events until playback actually begins
     unlockIfBlocked() {
       if (this.userMuted || this.playing || !this.music) return;
-      this.startWithFade(FADE_IN_SEC, this.fadedIn ? 0 : START_DELAY_MS);
+      this.startWithFade(FADE_IN_SEC);
     }
 
     toggle() {
-      if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = 0; }
       this._initChimes();
       if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
 
-      if (this.userMuted || !this.enabled || !this.playing || (this.music && this.music.paused && !this.startTimer)) {
+      if (this.userMuted || !this.enabled || !this.playing || (this.music && this.music.paused)) {
         this.userMuted = false;
         this.enabled = true;
-        this.fadedIn = true;
         if (this.music) {
+          if (!this.fadedIn && this.music.currentTime < START_OFFSET_SEC - 0.1) {
+            this._seekToStart();
+          }
           this.music.play().then(() => {
+            if (!this.fadedIn && this.music.currentTime < START_OFFSET_SEC - 0.1) {
+              this._seekToStart();
+            }
             this.playing = true;
+            this.fadedIn = true;
             this._fadeTo(TARGET_VOL, FADE_IN_SEC);
             this._notify();
           }).catch(() => {});
@@ -203,22 +211,16 @@
       return this.enabled;
     }
 
-    restartWithFade(delayMs = START_DELAY_MS) {
-      if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = 0; }
+    restartWithFade() {
       if (this.userMuted || !this.enabled || !this.music) return;
-      this.fadedIn = false;
-      this._fadeTo(0, 0.7, () => {
+      this._fadeTo(0, 0.6, () => {
         if (this.userMuted || !this.enabled || !this.music) return;
-        try { this.music.currentTime = 0; } catch (_) {}
+        this._seekToStart();
         this.vol = 0;
         this.music.volume = 0;
-        this.startTimer = setTimeout(() => {
-          this.startTimer = 0;
-          if (this.userMuted || !this.enabled || !this.music) return;
-          this.fadedIn = true;
-          this.music.play().catch(() => {});
-          this._fadeTo(TARGET_VOL, 2.6);
-        }, Math.max(0, delayMs));
+        this.fadedIn = true;
+        this.music.play().catch(() => {});
+        this._fadeTo(TARGET_VOL, FADE_IN_SEC);
       });
     }
 
