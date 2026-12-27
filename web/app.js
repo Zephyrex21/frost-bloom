@@ -645,18 +645,32 @@
     if (e.key === "r" || e.key === "R") replayIntro();
   });
 
-  function syncAudioUI(on) {
-    btnAudio.classList.toggle("active", on);
-    btnAudio.textContent = on ? "Sound On" : "Audio";
+  function syncAudioUI(state) {
+    // state: "playing" | "blocked" | "muted"
+    if (state === "playing") {
+      btnAudio.classList.add("active");
+      btnAudio.textContent = "Sound On";
+    } else if (state === "blocked") {
+      btnAudio.classList.remove("active");
+      btnAudio.textContent = "Play Audio";
+    } else {
+      btnAudio.classList.remove("active");
+      btnAudio.textContent = "Audio Off";
+    }
   }
-  if (audio) audio.onStateChange = syncAudioUI;
-  // Keep unlocking synchronously on any gesture until browser allows playback
+  if (audio) {
+    audio.onStateChange = syncAudioUI;
+    syncAudioUI(audio.getState ? audio.getState() : "blocked");
+  }
+  // Unlock immediately on the strongest user gestures (including click & pointerdown) until playing!
   function unlockAudioGesture(e) {
-    if (!audio || audio.userMuted || audio.playing) return;
+    if (!audio || audio.userMuted) return;
     if (e && e.target === btnAudio) return;
+    if (audio.music && !audio.music.paused) return;
     audio.unlockIfBlocked();
   }
   window.addEventListener("pointerdown", unlockAudioGesture, { passive: true });
+  window.addEventListener("click", unlockAudioGesture, { passive: true });
   window.addEventListener("keydown", unlockAudioGesture, { passive: true });
   window.addEventListener("touchstart", unlockAudioGesture, { passive: true });
 
@@ -677,8 +691,7 @@
     btnMoodDrawer.classList.toggle("active", open);
   });
   btnAudio.addEventListener("click", () => {
-    const on = audio ? audio.toggle() : false;
-    syncAudioUI(on);
+    if (audio) audio.toggle();
   });
   btnSnap.addEventListener("click", () => {
     // Render crisp clean frame & save PNG wallpaper
@@ -1552,7 +1565,7 @@
       renderFrame(0);
       loader.classList.add("hidden");
       setTimeout(() => { loaderAlive = false; }, 900);
-      if (audio) audio.startWithFade(3.0);
+      if (audio) audio.startWithFade(1.8);
       lastNow = performance.now();
       fpsTimer = lastNow;
       function tick(now) {
