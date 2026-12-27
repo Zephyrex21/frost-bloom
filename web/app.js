@@ -508,12 +508,44 @@
   let mouseNX = 0, mouseNY = 0;
   let dragging = false, movedDist = 0, lastX = 0, lastY = 0, pinchDist = 0;
   let mouseVX = 0, mouseVY = 0;
-  let extraPulses = []; // user-triggered heartbeat pulse start times
+  let extraPulses = []; // user-triggered & automatic 15s heartbeat pulse start times
+  const AUTO_PULSE_INTERVAL = 15.0;
+  let lastAutoPulseTime = 16.5;
+  let pulseBreath = 0;
+  // Pre-allocated radial 3D spark burst pool for immersive pulses
+  const pulseSparks = [];
+
+  function spawnPulseSparks() {
+    const count = 36;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * G.TAU + (Math.random() - 0.5) * 0.22;
+      const spd = 1.6 + Math.random() * 2.8;
+      const warm = Math.random() < 0.38;
+      pulseSparks.push({
+        x: Math.cos(ang) * 0.14,
+        y: 0.22 + Math.random() * 0.12,
+        z: Math.sin(ang) * 0.14,
+        vx: Math.cos(ang) * spd,
+        vy: 0.45 + Math.random() * 0.85,
+        vz: Math.sin(ang) * spd,
+        age: 0,
+        life: 1.8 + Math.random() * 1.1,
+        sz: 5.5 + Math.random() * 7.0,
+        cr: warm ? 1.55 : 0.62,
+        cg: warm ? 0.96 : 1.18,
+        cb: warm ? 0.46 : 1.55,
+      });
+    }
+    if (pulseSparks.length > 144) pulseSparks.splice(0, pulseSparks.length - 144);
+  }
 
   function triggerPulse() {
     extraPulses.push(worldTime);
     if (extraPulses.length > 4) extraPulses.shift();
-    frostV = Math.min(1.0, frostV + 0.88);
+    lastAutoPulseTime = worldTime;
+    frostV = Math.min(1.0, frostV + 0.95);
+    pulseBreath = 1.0;
+    spawnPulseSparks();
     if (audio) audio.pulse();
   }
 
@@ -632,6 +664,9 @@
     interactive = false;
     introDoneHintShown = false;
     extraPulses = [];
+    pulseSparks.length = 0;
+    lastAutoPulseTime = 16.5;
+    pulseBreath = 0;
     hint.classList.remove("show");
     if (audio && audio.enabled) audio.restartWithFade();
   }
@@ -780,11 +815,12 @@
     }
     const q = t - G.T_HIT;
     const jolt = q > 0 && q < 1.2 ? 0.022 * Math.exp(-q / 0.09) * Math.cos(q * 40) : 0;
+    const breath = pulseBreath * 0.16;
     const at = [0, cu + jolt, 0];
     const eye = [
-      at[0] + cd * Math.sin(cy) * Math.cos(ce),
-      at[1] + cd * Math.sin(ce),
-      at[2] + cd * Math.cos(cy) * Math.cos(ce)
+      at[0] + (cd - breath) * Math.sin(cy) * Math.cos(ce),
+      at[1] + (cd - breath) * Math.sin(ce) + pulseBreath * 0.03,
+      at[2] + (cd - breath) * Math.cos(cy) * Math.cos(ce)
     ];
     const w = G.normalize3(G.sub3(at, eye));
     const u = G.normalize3(G.cross3(w, [0, 1, 0]));
@@ -974,6 +1010,22 @@
             }
           }
         }
+      }
+    }
+    // Radial frost-diamond spark bursts triggered by each pulse
+    if (pulseSparks.length > 0) {
+      for (let i = 0; i < pulseSparks.length; i++) {
+        const sp = pulseSparks[i];
+        const dx = sp.x - ex, dy = sp.y - ey, dz = sp.z - ez;
+        const z = dx * wx + dy * wy + dz * wz;
+        if (z < 0.45) continue;
+        const x = ((dx * ux + dy * uy + dz * uz) / z * invX + 1) * hw;
+        const y = (1 - (dx * vx + dy * vy + dz * vz) / z * invY - G.SHIFT) * hh;
+        if (x < -30 || x > rw + 30 || y < -30 || y > rh + 30) continue;
+        const k = sp.age / sp.life;
+        const al = Math.sin(Math.min(1, k * 4.5) * Math.PI * 0.5) * (1 - k) * (1 - k) * 1.15;
+        const sz = Math.min(sp.sz * 5.2 / z * (1 - k * 0.35), 16);
+        push(x, y, sz, sp.age * 2.1, sp.cr, sp.cg, sp.cb, al);
       }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, spriteBuf);
@@ -1511,6 +1563,18 @@
         const dt = Math.min(0.05, (now - lastNow) / 1000);
         lastNow = now;
         worldTime += dt;
+        // Automatic immersive pulse every 15 seconds once the intro completes
+        if (interactive && worldTime - lastAutoPulseTime >= AUTO_PULSE_INTERVAL) {
+          triggerPulse();
+        }
+        pulseBreath *= Math.pow(0.28, dt);
+        for (let i = pulseSparks.length - 1; i >= 0; i--) {
+          const sp = pulseSparks[i];
+          sp.age += dt;
+          if (sp.age >= sp.life) { pulseSparks.splice(i, 1); continue; }
+          sp.x += sp.vx * dt; sp.y += sp.vy * dt; sp.z += sp.vz * dt;
+          sp.vx *= 0.965; sp.vz *= 0.965; sp.vy = sp.vy * 0.97 - 0.18 * dt;
+        }
         for (const r of ripples) if (r.active) { r.age += dt; if (r.age > 4.2) r.active = 0; }
         for (const w of wishes) if (w.active) { w.u += dt / 1.35; if (w.u > 1.0) w.active = 0; }
         renderFrame(worldTime);

@@ -759,7 +759,7 @@ vec3 aurora(vec3 d, float az, float st) {
     if (y < -.02 || y > .64) return vec3(0.);
     vec3 s = vec3(0.);
     vec2 q = AU_Q;
-    float pulse = 1. + .24 * BA;
+    float pulse = 1. + .38 * BA;
     int layers = st > .5 ? 3 : 2;
     for (int i = 0; i < 3; i++) {
         if (i >= layers) break;
@@ -1053,11 +1053,26 @@ void main() {
         c += lit * (cr * mix(.30, .50, A) + bb * .16) * nr;
     }
     if (RA > .005 && RING > 0.) {
-        float dr = (R - RING + .10 * (vn(g * 3.) - .5) * min(RING, 2.)) / (.014 + .013 * RING);
-        float rg = exp(-dr * dr) * (.25 + 1.5 * vn(g * 7. + 3.) * vn(g * 2.3)) * smoothstep(1.2, 4.2, T)
-            + .045 * exp(-max(RING - R, 0.) / (.5 + .12 * RING)) * step(R, RING);
-        c += rg * RA * vec3(.045, .20, .42) * (.55 + .9 * vn(g * 9.) * far + .25 * (1. - far));
-        c += vec3(.05, .16, .34) * exp(-R * R * .9) * .10 * RA;
+        // Multi-layered realistic crystalline shockwave: primary cyan-white crest, warm golden heart echo & prism edge
+        float wob = .12 * (vn(g * 3.) - .5) * min(RING, 2.2);
+        float wMain = .045 + .018 * RING;
+        float dr = (R - RING + wob) / wMain;
+        float crest = exp(-dr * dr) * (.35 + 1.5 * vn(g * 7. + 3.) * vn(g * 2.3)) * smoothstep(1.2, 3.8, T);
+        float dEcho = (R - max(RING - .85, 0.) + wob * .7) / (.085 + .022 * RING);
+        float echo = exp(-dEcho * dEcho) * .68;
+        float dPrism = (R - (RING + .18) + wob) / (.055 + .020 * RING);
+        float prism = exp(-dPrism * dPrism) * .42;
+        float wake = .058 * exp(-max(RING - R, 0.) / (.65 + .14 * RING)) * step(R, RING);
+        // Subtle dynamic refraction ripple along the shockwave front
+        float waveRipple = sin((R - RING) * 18.) * exp(-dr * dr * .55) * RA * .018;
+        c *= 1. + waveRipple * 2.2;
+        vec3 crackGlow = (.45 + 2.2 * cr) * (.55 + .9 * vn(g * 9.) * far + .25 * (1. - far));
+        vec3 cMain = mix(vec3(.22, .68, 1.35), vec3(.95, 1.25, 1.55), exp(-dr * dr * 3.5));
+        vec3 cEcho = mix(vec3(1.45, .78, .34), AU1 * 1.15, .38);
+        vec3 cPrism = mix(AU3, vec3(.45, 1.15, 1.45), .45);
+        c += RA * (cMain * (crest + wake) + cEcho * echo + cPrism * prism) * crackGlow * .44;
+        // Radiant heart bloom at center during the pulse
+        c += (vec3(.12, .38, .85) + vec3(.45, .24, .10) * exp(-R * R * 1.8)) * exp(-R * R * .55) * .32 * RA;
     }
     float hh = max(CC.y, 0.) + .22;
     vec2 cg = g - CC.xz;
@@ -1163,10 +1178,11 @@ void main() {
     c += vec3(.0010, .0022, .0085) * (1. - .8 * dot(v, v));
     c *= 1. - .55 * dot(v, v);
     if (uFrostV > .004) {
-        float ed = smoothstep(.30, .78, length(v * vec2(1.08, 1.22)));
+        float ed = smoothstep(.28, .76, length(v * vec2(1.06, 1.20)));
         float ice = vn(uv * vec2(26., 15.)) * .6 + vn(uv * vec2(62., 36.)) * .4;
-        float rim = smoothstep(.32, .86, ice + ed * .55) * ed;
-        c += vec3(.32, .68, 1.05) * rim * uFrostV * .34;
+        float rim = smoothstep(.30, .85, ice + ed * .55) * ed;
+        vec3 fCol = mix(vec3(.28, .68, 1.15), vec3(.95, 1.18, 1.45), rim * .55);
+        c += fCol * rim * uFrostV * .42;
     }
     c = pow(clamp(c, 0., 1.), vec3(1. / 2.2));
     o = vec4(c + (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) * 1.6 / 255., 1.);
