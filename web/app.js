@@ -71,6 +71,7 @@
   const btnSnap = document.getElementById("btnSnap");
   const btnReplay = document.getElementById("btnReplay");
   const btnRepo = document.getElementById("btnRepo");
+  const soundPrompt = document.getElementById("soundPrompt");
   const btnAutoScale = document.getElementById("btnAutoScale");
   const btnReset = document.getElementById("btnReset");
   const gpuInfoEl = document.getElementById("gpuInfo");
@@ -641,6 +642,7 @@
       btnPulse.classList.toggle("hidden"); btnReplay.classList.toggle("hidden");
       if (btnRepo) btnRepo.classList.toggle("hidden");
       drawer.classList.remove("open");
+      if (audio) syncAudioUI(audio.getState());
     }
     if (e.key === "r" || e.key === "R") replayIntro();
   });
@@ -650,13 +652,25 @@
     if (state === "playing") {
       btnAudio.classList.add("active");
       btnAudio.textContent = "Sound On";
+      if (soundPrompt) soundPrompt.classList.remove("show");
     } else if (state === "blocked") {
       btnAudio.classList.remove("active");
       btnAudio.textContent = "Play Audio";
+      const canShowPrompt = loader.classList.contains("hidden")
+        && !hud.classList.contains("hidden")
+        && !drawer.classList.contains("open");
+      if (soundPrompt) soundPrompt.classList.toggle("show", canShowPrompt);
     } else {
       btnAudio.classList.remove("active");
       btnAudio.textContent = "Audio Off";
+      if (soundPrompt) soundPrompt.classList.remove("show");
     }
+  }
+  if (soundPrompt) {
+    soundPrompt.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (audio) audio.startWithFade(1.8);
+    });
   }
   if (audio) {
     audio.onStateChange = syncAudioUI;
@@ -689,6 +703,7 @@
   btnMoodDrawer.addEventListener("click", () => {
     const open = drawer.classList.toggle("open");
     btnMoodDrawer.classList.toggle("active", open);
+    if (audio) syncAudioUI(audio.getState());
   });
   btnAudio.addEventListener("click", () => {
     if (audio) audio.toggle();
@@ -1565,7 +1580,10 @@
       renderFrame(0);
       loader.classList.add("hidden");
       setTimeout(() => { loaderAlive = false; }, 900);
-      if (audio) audio.startWithFade(1.8);
+      if (audio) {
+        audio.startWithFade(1.8);
+        setTimeout(() => { syncAudioUI(audio.getState()); }, 350);
+      }
       lastNow = performance.now();
       fpsTimer = lastNow;
       function tick(now) {

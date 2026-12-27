@@ -89,8 +89,17 @@
         if (document.hidden && this.playing && !this.userMuted) {
           this._fadeTo(0, 0.7);
         } else if (!document.hidden && this.enabled && !this.userMuted) {
-          if (this.music.paused) this.music.play().catch(() => {});
-          this._fadeTo(TARGET_VOL, 1.4);
+          if (this.music.paused) {
+            this.music.play().then(() => {
+              this._fadeTo(TARGET_VOL, 1.4);
+              this._notify();
+            }).catch(() => {
+              this.playing = false;
+              this._notify();
+            });
+          } else {
+            this._fadeTo(TARGET_VOL, 1.4);
+          }
         }
       });
     }
@@ -166,7 +175,8 @@
       this._initChimes();
       if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
 
-      if (!this.music.paused && this.targetVol > 0) {
+      if (!this.music.paused) {
+        if (this.targetVol < TARGET_VOL) this._fadeTo(TARGET_VOL, fadeSec);
         this._notify();
         return true;
       }
@@ -184,7 +194,7 @@
           this._fadeTo(TARGET_VOL, fadeSec);
           this._notify();
         }).catch(() => {
-          // Autoplay blocked until first user gesture -> show "Tap for Sound" and unlock on click
+          // Autoplay blocked until first user gesture -> show "Click anywhere to enable sound"
           this.playing = false;
           this._notify();
         });

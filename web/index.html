@@ -118,6 +118,31 @@
     }
     #hint.show { opacity: 1; transform: translate(-50%, 0); }
 
+    #soundPrompt {
+      position: fixed; bottom: 72px; left: 50%;
+      transform: translate(-50%, 8px);
+      display: inline-flex; align-items: center; gap: 9px;
+      padding: 9px 18px; border-radius: 999px;
+      background: rgba(14, 30, 58, 0.78);
+      border: 1px solid rgba(140, 218, 255, 0.48);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), 0 0 22px rgba(110, 205, 255, 0.24);
+      color: #eaf6ff; font: inherit; font-size: 12px; font-weight: 500;
+      letter-spacing: 0.04em; cursor: inherit;
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.45s ease, transform 0.45s ease, background 0.2s ease;
+      z-index: 11; white-space: nowrap;
+    }
+    #soundPrompt.show {
+      opacity: 1; pointer-events: auto; transform: translate(-50%, 0);
+      animation: soundGlow 2.4s ease-in-out infinite;
+    }
+    #soundPrompt:hover { background: rgba(24, 52, 92, 0.90); }
+    @keyframes soundGlow {
+      0%, 100% { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), 0 0 14px rgba(110, 205, 255, 0.22); }
+      50% { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), 0 0 28px rgba(130, 225, 255, 0.50); }
+    }
+
     #hud {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
       display: flex; align-items: center; gap: 4px;
@@ -394,6 +419,15 @@
     </div>
   </div>
 
+  <button id="soundPrompt" type="button" title="Enable soundtrack">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#8de0ff;">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+      <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+    </svg>
+    <span>Click anywhere to enable sound</span>
+  </button>
+
   <button class="corner-btn" id="btnPulse" title="Send heartbeat pulse (Space)">
     <svg class="corner-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="2.6" fill="currentColor" opacity="0.9"/>
@@ -426,7 +460,7 @@
   <script src="crystal_data.js?v=20261227c"></script>
   <script src="geometry.js?v=20261227c"></script>
   <script src="shaders.js?v=20261227c"></script>
-  <script src="audio.js?v=20261227e"></script>
-  <script src="app.js?v=20261227e"></script>
+  <script src="audio.js?v=20261227f"></script>
+  <script src="app.js?v=20261227f"></script>
 </body>
 </html>
