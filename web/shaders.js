@@ -1066,7 +1066,7 @@ void main() {
         // Subtle dynamic refraction ripple along the shockwave front
         float waveRipple = sin((R - RING) * 18.) * exp(-dr * dr * .55) * RA * .018;
         c *= 1. + waveRipple * 2.2;
-        vec3 crackGlow = (.45 + 2.2 * cr) * (.55 + .9 * vn(g * 9.) * far + .25 * (1. - far));
+        float crackGlow = (.45 + 2.2 * cr) * (.55 + .9 * vn(g * 9.) * far + .25 * (1. - far));
         vec3 cMain = mix(vec3(.22, .68, 1.35), vec3(.95, 1.25, 1.55), exp(-dr * dr * 3.5));
         vec3 cEcho = mix(vec3(1.45, .78, .34), AU1 * 1.15, .38);
         vec3 cPrism = mix(AU3, vec3(.45, 1.15, 1.45), .45);
