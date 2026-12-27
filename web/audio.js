@@ -5,7 +5,7 @@
   "use strict";
 
   const SCALE = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51];
-  const SONG_URL = "music.mp3";
+  const SONG_URL = "./music.mp3?v=20261227c";
   const TARGET_VOL = 0.80;
   const FADE_IN_SEC = 2.6;
   const FADE_OUT_SEC = 1.2;
@@ -54,6 +54,9 @@
           this.playing = false;
           this._notify();
         }
+      });
+      a.addEventListener("error", (e) => {
+        console.warn("FrostAudio: failed to load", SONG_URL, a.error || e);
       });
       this.music = a;
 
