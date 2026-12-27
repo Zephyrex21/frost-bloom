@@ -60,6 +60,11 @@
   const loaderFx = document.getElementById("loaderFx");
   const loaderBarFill = document.getElementById("loaderBarFill");
   const loaderStep = document.getElementById("loaderStep");
+  const loaderTip = document.getElementById("loaderTip");
+  const btnEnter = document.getElementById("btnEnter");
+  let experienceStarted = false;
+  let experienceReady = false;
+  let enterExperience = () => {};
   const hint = document.getElementById("hint");
   const hud = document.getElementById("hud");
   const titleEl = document.getElementById("title");
@@ -636,6 +641,13 @@
   canvas.addEventListener("dblclick", () => { if (interactive) triggerPulse(); });
 
   window.addEventListener("keydown", (e) => {
+    if (!experienceStarted) {
+      if (experienceReady && (e.code === "Enter" || e.code === "Space")) {
+        e.preventDefault();
+        enterExperience();
+      }
+      return;
+    }
     if (e.code === "Space") { e.preventDefault(); triggerPulse(); }
     if (e.key === "h" || e.key === "H") {
       hud.classList.toggle("hidden"); titleEl.classList.toggle("hidden");
@@ -676,9 +688,9 @@
     audio.onStateChange = syncAudioUI;
     syncAudioUI(audio.getState ? audio.getState() : "blocked");
   }
-  // Unlock immediately on the strongest user gestures (including click & pointerdown) until playing!
+  // Unlock immediately on the strongest user gestures once entered, until playing!
   function unlockAudioGesture(e) {
-    if (!audio || audio.userMuted) return;
+    if (!experienceStarted || !audio || audio.userMuted) return;
     if (e && e.target === btnAudio) return;
     if (audio.music && !audio.music.paused) return;
     audio.unlockIfBlocked();
@@ -1576,16 +1588,12 @@
       await nextFrame();
       buildSceneAssets(qualityKey);
 
-      setLoadProgress(100, "Ready \u2014 entering the winter lake");
+      setLoadProgress(100, "Ready \u2014 sound & petals synchronized");
       renderFrame(0);
-      loader.classList.add("hidden");
-      setTimeout(() => { loaderAlive = false; }, 900);
-      if (audio) {
-        audio.startWithFade(1.8);
-        setTimeout(() => { syncAudioUI(audio.getState()); }, 350);
-      }
-      lastNow = performance.now();
-      fpsTimer = lastNow;
+      experienceReady = true;
+      loader.classList.add("ready");
+      if (loaderTip) loaderTip.textContent = "Click anywhere or press Enter to awaken with sound";
+
       function tick(now) {
         if (document.hidden) {
           lastNow = now;
@@ -1641,7 +1649,30 @@
         }
         requestAnimationFrame(tick);
       }
-      requestAnimationFrame(tick);
+
+      enterExperience = function (e) {
+        if (!experienceReady || experienceStarted) return;
+        if (e && e.stopPropagation) e.stopPropagation();
+        experienceStarted = true;
+        // Start music IMMEDIATELY from 3.0s (4th second, skipping intro 3s — NO 3s silent delay!)
+        if (audio) {
+          audio.userMuted = false;
+          audio.enabled = true;
+          audio.startWithFade(1.8);
+          setTimeout(() => { syncAudioUI(audio.getState()); }, 350);
+        }
+        worldTime = 0;
+        lastNow = performance.now();
+        fpsTimer = lastNow;
+        fpsCount = 0;
+        loader.classList.add("hidden");
+        setTimeout(() => { loaderAlive = false; }, 900);
+        requestAnimationFrame(tick);
+      };
+      if (btnEnter) btnEnter.addEventListener("click", enterExperience);
+      loader.addEventListener("click", (e) => {
+        if (experienceReady && !experienceStarted) enterExperience(e);
+      });
     } catch (err) {
       console.error(err);
       showErr(err.message || String(err));

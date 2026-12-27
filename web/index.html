@@ -43,7 +43,11 @@
       gap: 14px;
       background: radial-gradient(circle at 50% 52%, #091832 0%, #030816 65%, #02050d 100%);
       z-index: 20;
-      transition: opacity 0.85s ease;
+      transition: opacity 0.85s ease, background 0.85s ease;
+    }
+    #loader.ready {
+      background: radial-gradient(circle at 50% 52%, rgba(8, 22, 46, 0.34) 0%, rgba(3, 8, 22, 0.56) 68%, rgba(2, 5, 13, 0.72) 100%);
+      cursor: pointer;
     }
     #loader.hidden { opacity: 0; pointer-events: none; }
     #loaderFx {
@@ -62,6 +66,11 @@
       backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
       max-width: min(440px, calc(100vw - 32px));
+      transition: border-color 0.45s ease, background 0.45s ease, transform 0.45s ease;
+    }
+    #loader.ready .loader-card {
+      background: rgba(8, 18, 38, 0.66);
+      border-color: rgba(155, 222, 255, 0.38);
     }
     .ring {
       width: 46px; height: 46px; border-radius: 50%;
@@ -69,6 +78,39 @@
       border-top-color: rgba(165, 232, 255, 0.98);
       border-right-color: rgba(122, 215, 255, 0.45);
       animation: spin 1.05s linear infinite;
+    }
+    #loader.ready .ring { display: none; }
+    #loader.ready .loader-bar { opacity: 0; height: 0; margin: 0; transition: opacity 0.3s ease; }
+    #btnEnter {
+      display: none;
+      align-items: center; justify-content: center; gap: 10px;
+      margin-top: 6px;
+      padding: 13px 28px;
+      border-radius: 999px;
+      border: 1px solid rgba(175, 232, 255, 0.62);
+      background: linear-gradient(135deg, rgba(102, 200, 255, 0.30) 0%, rgba(168, 228, 255, 0.20) 100%);
+      color: #f3fbff;
+      font-family: "Cinzel", Georgia, serif;
+      font-size: 13px; font-weight: 500;
+      letter-spacing: 0.20em; text-transform: uppercase;
+      cursor: inherit;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), 0 0 26px rgba(122, 215, 255, 0.28);
+      transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    #loader.ready #btnEnter {
+      display: inline-flex;
+      animation: enterPulse 2.4s ease-in-out infinite;
+    }
+    #btnEnter:hover {
+      background: linear-gradient(135deg, rgba(120, 214, 255, 0.44) 0%, rgba(190, 238, 255, 0.32) 100%);
+      border-color: rgba(220, 246, 255, 0.90);
+      transform: translateY(-1px) scale(1.02);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), 0 0 36px rgba(140, 225, 255, 0.52);
+    }
+    #btnEnter:active { transform: translateY(0) scale(0.98); }
+    @keyframes enterPulse {
+      0%, 100% { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), 0 0 20px rgba(122, 215, 255, 0.24); }
+      50% { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), 0 0 38px rgba(145, 230, 255, 0.55); }
     }
     @keyframes spin { to { transform: rotate(360deg); } }
     .loader-title {
@@ -326,7 +368,15 @@
       <p class="loader-warm">Kindly wait a moment&hellip; the winter frames are crystallizing &amp; rendering with care for you.</p>
       <div class="loader-bar"><div id="loaderBarFill"></div></div>
       <div id="loaderStep">Preparing shaders&hellip;</div>
-      <div class="loader-tip">Move your ice-leaf cursor to scatter frost sparkles while it loads</div>
+      <button id="btnEnter" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+        </svg>
+        <span>Enter Frost Bloom</span>
+      </button>
+      <div class="loader-tip" id="loaderTip">Move your ice-leaf cursor to scatter frost sparkles while it loads</div>
     </div>
   </div>
 
@@ -460,7 +510,7 @@
   <script src="crystal_data.js?v=20261227c"></script>
   <script src="geometry.js?v=20261227c"></script>
   <script src="shaders.js?v=20261227c"></script>
-  <script src="audio.js?v=20261227f"></script>
-  <script src="app.js?v=20261227f"></script>
+  <script src="audio.js?v=20261227g"></script>
+  <script src="app.js?v=20261227g"></script>
 </body>
 </html>
