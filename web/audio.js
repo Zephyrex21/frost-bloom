@@ -178,7 +178,7 @@
       this._initChimes();
       if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
 
-      if (this.userMuted || !this.enabled || (this.music && this.music.paused && !this.startTimer)) {
+      if (this.userMuted || !this.enabled || !this.playing || (this.music && this.music.paused && !this.startTimer)) {
         this.userMuted = false;
         this.enabled = true;
         this.fadedIn = true;
