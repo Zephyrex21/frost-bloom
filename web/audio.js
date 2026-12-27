@@ -24,6 +24,7 @@
       this.targetVol = 0;
       this.fadeDur = FADE_IN_SEC;
       this.fadeRaf = 0;
+      this.startTimer = 0;
       this.lastTick = 0;
       this.onStateChange = null;
       this._initMusic();
@@ -112,28 +113,39 @@
       if (typeof this.onStateChange === "function") this.onStateChange(this.enabled);
     }
 
-    startWithFade(fadeSec = FADE_IN_SEC) {
+    startWithFade(fadeSec = FADE_IN_SEC, delayMs = 2000) {
       if (this.userMuted) return false;
       this._initChimes();
       if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
       if (!this.music) return false;
-      const p = this.music.play();
-      if (p && typeof p.then === "function") {
-        p.then(() => {
-          this.enabled = true;
-          this.started = true;
-          this._fadeTo(TARGET_VOL, fadeSec);
-          this._notify();
-        }).catch(() => {
-          // Autoplay blocked by browser policy until first gesture
-          this.enabled = false;
-          this._notify();
-        });
+      if (this.startTimer) clearTimeout(this.startTimer);
+      const launch = () => {
+        this.startTimer = 0;
+        if (this.userMuted || !this.music) return;
+        const p = this.music.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            this.enabled = true;
+            this.started = true;
+            this._fadeTo(TARGET_VOL, fadeSec);
+            this._notify();
+          }).catch(() => {
+            // Autoplay blocked by browser policy until first gesture
+            this.enabled = false;
+            this._notify();
+          });
+        }
+      };
+      if (delayMs > 0) {
+        this.startTimer = setTimeout(launch, delayMs);
+      } else {
+        launch();
       }
       return this.enabled;
     }
 
     toggle() {
+      if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = 0; }
       this._initChimes();
       if (this.ctx && this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
       if (!this.enabled) {
@@ -155,15 +167,21 @@
       return this.enabled;
     }
 
-    restartWithFade() {
+    restartWithFade(delayMs = 2000) {
+      if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = 0; }
       if (!this.enabled || !this.music) return;
       this._fadeTo(0, 0.7, () => {
         if (!this.enabled) return;
+        this.music.pause();
         this.music.currentTime = 0;
         this.vol = 0;
         this.music.volume = 0;
-        this.music.play().catch(() => {});
-        this._fadeTo(TARGET_VOL, 2.6);
+        this.startTimer = setTimeout(() => {
+          this.startTimer = 0;
+          if (!this.enabled || !this.music) return;
+          this.music.play().catch(() => {});
+          this._fadeTo(TARGET_VOL, 2.6);
+        }, Math.max(0, delayMs));
       });
     }
 
