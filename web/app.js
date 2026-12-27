@@ -70,6 +70,7 @@
   const btnAudio = document.getElementById("btnAudio");
   const btnSnap = document.getElementById("btnSnap");
   const btnReplay = document.getElementById("btnReplay");
+  const btnRepo = document.getElementById("btnRepo");
   const btnAutoScale = document.getElementById("btnAutoScale");
   const btnReset = document.getElementById("btnReset");
   const gpuInfoEl = document.getElementById("gpuInfo");
@@ -606,6 +607,7 @@
     if (e.key === "h" || e.key === "H") {
       hud.classList.toggle("hidden"); titleEl.classList.toggle("hidden");
       btnPulse.classList.toggle("hidden"); btnReplay.classList.toggle("hidden");
+      if (btnRepo) btnRepo.classList.toggle("hidden");
       drawer.classList.remove("open");
     }
     if (e.key === "r" || e.key === "R") replayIntro();
