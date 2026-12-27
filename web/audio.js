@@ -1,12 +1,12 @@
 // Soundtrack & crystalline interaction chimes for FROST BLOOM
-// Plays web/music.mp3 by default, immediately starting at 2.0s (3rd second, skipping intro 2s)
+// Plays web/music.mp3 by default, immediately starting at 4.0s (skipping intro 4s, no delay)
 // with silky fade-in / fade-out, seamless loop fades, and rock-solid browser autoplay handling.
 (function () {
   "use strict";
 
   const SCALE = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51];
   const SONG_URL = "./music.mp3?v=20261227c";
-  const START_OFFSET_SEC = 2.0; // skip first 2s -> start immediately at the 3rd second
+  const START_OFFSET_SEC = 4.0; // skip first 4s -> start immediately at 0:04.0
   const TARGET_VOL = 0.85;
   const FADE_IN_SEC = 1.8;
   const FADE_OUT_SEC = 1.0;
@@ -168,7 +168,7 @@
       }, 25);
     }
 
-    // Immediately starts at 2.0s (3rd second) with smooth fade-in (no delay)
+    // Immediately starts at 4.0s (skipping intro 4s, no delay) with smooth fade-in
     startWithFade(fadeSec = FADE_IN_SEC) {
       if (this.userMuted || !this.music) return false;
       this.enabled = true;

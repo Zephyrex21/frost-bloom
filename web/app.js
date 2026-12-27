@@ -1654,7 +1654,7 @@
         if (!experienceReady || experienceStarted) return;
         if (e && e.stopPropagation) e.stopPropagation();
         experienceStarted = true;
-        // Start music IMMEDIATELY from 2.0s (3rd second, skipping intro 2s — NO 2s silent delay!)
+        // Start music IMMEDIATELY from 4.0s (skipping intro 4s — NO silent delay!)
         if (audio) {
           audio.userMuted = false;
           audio.enabled = true;
