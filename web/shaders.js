@@ -1091,16 +1091,28 @@ void main() {
     }
     if (uShaftsOn > .5) c += flowerShafts(EYE, d) * (.45 + .22 * uRealism);
     if (uRealism > .01) {
-        // Delicate pinpoint diamond ice glints & faint subsurface caustic shimmer beneath the ice
-        vec2 spG = g * 18.0, spCell = floor(spG), spF = fract(spG) - .5;
+        // Delicate pinpoint diamond ice glints & subsurface caustic shimmer beneath the ice
+        float rAmt = min(uRealism, 1.35);
+        vec2 spG = g * (uRealism > .85 ? 21.0 : 18.0), spCell = floor(spG), spF = fract(spG) - .5;
         float shh = h2(spCell + 91.7);
-        if (shh > .968) {
+        float thresh = uRealism > .85 ? .952 : .968;
+        if (shh > thresh) {
             float tw = pow(max(sin(shh * 420. + T * 3.1 + dot(d.xz, vec2(17., 23.))), 0.), 10.);
             float dotG = exp(-dot(spF, spF) * 34.);
-            c += vec3(.85, 1.15, 1.55) * tw * dotG * (.35 + .65 * nr) * uRealism * .95;
+            c += vec3(.88, 1.18, 1.62) * tw * dotG * (.35 + .65 * nr) * rAmt * .92;
         }
-        float caust = pow(vn(g * 2.8 + vec2(T * .09, -T * .06)) * vn(g * 3.7 - vec2(T * .07, T * .08)), 2.);
-        c += mix(AU1, vec3(.14, .48, .85), .55) * caust * nr * (LOW * .4 + .6 * A) * uRealism * .09;
+        float c1 = vn(g * 2.8 + vec2(T * .09, -T * .06));
+        float c2 = vn(g * 3.7 - vec2(T * .07, T * .08));
+        float caust = pow(c1 * c2, 2.);
+        c += mix(AU1, vec3(.14, .48, .85), .55) * caust * nr * (LOW * .4 + .6 * A) * rAmt * .11;
+        // Deep icy subsurface core glow radiating beneath the central bloom (Realistic / Ultra)
+        if (uRealism > .45) {
+            float coreGlow = exp(-R * R * .20) * (0.45 + 0.55 * exp(-R * .42));
+            c += mix(vec3(.12, .42, .88), AU1, .28) * coreGlow * (.26 + .20 * BA) * (uRealism - .35) * .28;
+            // Subtle micro-normal aurora sheen hugging the foreground lake cracks
+            float iceSheen = smoothstep(.18, .68, c1) * pow(1. - abs(d.y), 3.0) * nr;
+            c += mix(AU2, AU1, c2) * iceSheen * A * LOW * (uRealism - .35) * .16;
+        }
     }
     float mp = pow(max(dot(normalize(vec3(r.x, abs(r.y), r.z)), MOON_DIR), 0.), 44.);
     c += vec3(.26, .44, .76) * mp * LOW * (.18 + .78 * cr) * exp(-t * .022) * .42;
@@ -1155,9 +1167,10 @@ out vec4 o;
 void main() {
     vec2 v = uv - .5;
     vec3 baseCol;
+    float rCl = min(uRealism, 1.0);
     if (uRealism > .01) {
-        // Subtle optical chromatic lens fringe toward screen edges in Realistic/Ultra mode
-        float ca = dot(v, v) * .0038 * uRealism;
+        // Subtle optical chromatic lens fringe toward screen edges (clamped so image stays razor sharp)
+        float ca = dot(v, v) * .0030 * rCl;
         baseCol = vec3(
             texture(S, uv + v * ca).r,
             texture(S, uv).g,
@@ -1172,8 +1185,10 @@ void main() {
     vec3 h = c / max(m, 1e-4) * (1. - exp(-1.45 * m));
     c = mix(x, h, .45);
     if (uRealism > .01) {
-        // Gentle filmic micro-contrast boost
-        c = mix(c, smoothstep(0., 1., c), .18 * uRealism);
+        // Gentle filmic micro-contrast & cool-shadow / glacial-highlight split tone
+        c = mix(c, smoothstep(0., 1., c), .16 * rCl);
+        float lum = dot(c, vec3(.2126, .7152, .0722));
+        c *= mix(vec3(.96, .99, 1.04), vec3(1.03, 1.01, .99), smoothstep(.18, .78, lum) * rCl);
     }
     c += vec3(.0010, .0022, .0085) * (1. - .8 * dot(v, v));
     c *= 1. - .55 * dot(v, v);

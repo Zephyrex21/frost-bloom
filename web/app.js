@@ -6,51 +6,52 @@
   const G = window.FB_GEO;
   const S = window.FB_SHADERS;
 
-  // 5 super-optimized quality tiers: Smooth -> Balanced -> High -> Ultra -> Realistic
+  // 5 super-optimized quality tiers (shifted up one full step + enhanced Realistic):
+  // Smooth (≈ old Medium+) -> Medium (≈ old High+) -> High (≈ old Ultra+) -> Ultra (enhanced) -> Realistic (cinema max)
   const PRESETS = {
     smooth: {
       label: "Smooth",
-      petal: 2800, heart: 450, frost: 75,
-      field: [[16, 2200], [70, 650], [160, 180]],
-      snow: 850, haze: 5000, mirrorNear: 0,
-      ps: 2.5, gain: 2.85, rScale: 0.70, bgScale: 0.48, maxDpr: 1.0,
-      fastBloom: true, realism: 0.0,
-      fx: { lanterns: false, clouds: false, shafts: false, meteors: true, fireflies: false },
+      petal: 4800, heart: 700, frost: 115,
+      field: [[18, 3800], [82, 1100], [225, 300]],
+      snow: 1500, haze: 9500, mirrorNear: 16,
+      ps: 2.85, gain: 2.18, rScale: 0.88, bgScale: 0.60, maxDpr: 1.25,
+      fastBloom: true, realism: 0.12,
+      fx: { lanterns: true, clouds: true, shafts: false, meteors: true, fireflies: true },
     },
     balanced: {
-      label: "Balanced",
-      petal: 4500, heart: 650, frost: 110,
-      field: [[18, 3600], [80, 1050], [220, 280]],
-      snow: 1400, haze: 9000, mirrorNear: 14,
-      ps: 2.8, gain: 2.25, rScale: 0.85, bgScale: 0.58, maxDpr: 1.25,
-      fastBloom: true, realism: 0.0,
-      fx: { lanterns: true, clouds: true, shafts: false, meteors: true, fireflies: true },
+      label: "Medium",
+      petal: 7200, heart: 1000, frost: 150,
+      field: [[20, 5600], [94, 1550], [265, 420]],
+      snow: 2100, haze: 14500, mirrorNear: 26,
+      ps: 3.12, gain: 1.78, rScale: 1.0, bgScale: 0.70, maxDpr: 1.40,
+      fastBloom: true, realism: 0.35,
+      fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
     },
     high: {
       label: "High",
-      petal: 6800, heart: 950, frost: 145,
-      field: [[20, 5400], [90, 1500], [260, 400]],
-      snow: 2000, haze: 14000, mirrorNear: 24,
-      ps: 3.1, gain: 1.82, rScale: 1.0, bgScale: 0.68, maxDpr: 1.35,
-      fastBloom: true, realism: 0.0,
+      petal: 9600, heart: 1300, frost: 185,
+      field: [[22, 7400], [104, 2150], [305, 560]],
+      snow: 2750, haze: 19000, mirrorNear: 38,
+      ps: 3.30, gain: 1.56, rScale: 1.0, bgScale: 0.78, maxDpr: 1.55,
+      fastBloom: true, realism: 0.65,
       fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
     },
     ultra: {
       label: "Ultra",
-      petal: 9200, heart: 1250, frost: 180,
-      field: [[22, 7200], [100, 2100], [300, 540]],
-      snow: 2600, haze: 18000, mirrorNear: 36,
-      ps: 3.3, gain: 1.60, rScale: 1.0, bgScale: 0.74, maxDpr: 1.5,
-      fastBloom: true, realism: 0.55,
+      petal: 11600, heart: 1550, frost: 210,
+      field: [[24, 9000], [112, 2650], [335, 680]],
+      snow: 3250, haze: 22500, mirrorNear: 50,
+      ps: 3.42, gain: 1.46, rScale: 1.0, bgScale: 0.86, maxDpr: 1.75,
+      fastBloom: false, realism: 1.00,
       fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
     },
     realistic: {
       label: "Realistic",
-      petal: 11800, heart: 1550, frost: 210,
-      field: [[24, 9000], [110, 2600], [330, 660]],
-      snow: 3200, haze: 22000, mirrorNear: 48,
-      ps: 3.4, gain: 1.48, rScale: 1.0, bgScale: 0.78, maxDpr: 1.5,
-      fastBloom: false, realism: 1.0,
+      petal: 14400, heart: 1900, frost: 250,
+      field: [[28, 11200], [124, 3300], [370, 840]],
+      snow: 4000, haze: 28000, mirrorNear: 64,
+      ps: 3.52, gain: 1.38, rScale: 1.0, bgScale: 0.94, maxDpr: 2.00,
+      fastBloom: false, realism: 1.35,
       fx: { lanterns: true, clouds: true, shafts: true, meteors: true, fireflies: true },
     },
   };
@@ -499,7 +500,9 @@
     dispH = Math.max(180, Math.floor(window.innerHeight * dpr));
     canvas.width = dispW;
     canvas.height = dispH;
-    const effScale = G.clamp(cfg.rScale * dynScale, 0.48, 1.0);
+    const maxPx = cfg.realism >= 1.2 ? 4200000 : cfg.realism >= 0.9 ? 3100000 : 2300000;
+    const pxCapScale = dispW * dispH > maxPx ? Math.sqrt(maxPx / (dispW * dispH)) : 1.0;
+    const effScale = G.clamp(cfg.rScale * dynScale * pxCapScale, 0.48, 1.0);
     rw = Math.max(320, Math.round(dispW * effScale / 2) * 2);
     rh = Math.max(180, Math.round(dispH * effScale / 2) * 2);
     rebuildRTs();
@@ -1108,7 +1111,7 @@
         if (zf <= -field.rad[f]) continue;
         const xf = Math.abs(qx * cam.u[0] + qy * cam.u[1] + qz * cam.u[2]);
         if (xf > zf * (asp * G.TAN * 1.18) + field.rad[f]) continue;
-        const cnt = f < 24 ? np : f < 85 ? petalParts : f < 175 ? outerPetals : 6;
+        const cnt = zf > 20 ? 6 : f < 24 ? np : f < 85 ? petalParts : f < 175 ? outerPetals : 6;
         const base = (f + 1) * np;
         for (let p = 0; p < cnt; p++) visPool[visLen++] = base + p;
       }
