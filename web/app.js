@@ -364,15 +364,33 @@
     bufGrain = bufField = fIdxBuf = bufFrost = ordBufMir = ordBufMain = spriteBuf = null;
   }
 
-  function buildSceneAssets(key) {
-    disposeSceneAssets();
-    cfg = PRESETS[key];
-    grains = G.buildGrains(flower, cfg);
-    const frostArr = G.buildFrost(flower.frostSegs, cfg);
-    frostCount = frostArr.length / 4;
-    field = G.buildField(cfg);
-    partsObj = G.buildParticles(cfg);
+  const nextFrame = () => new Promise(res => requestAnimationFrame(() => setTimeout(res, 0)));
+  let buildSeq = 0;
+  async function buildSceneAssetsAsync(key, onProgress) {
+    const seq = ++buildSeq;
+    const nextCfg = PRESETS[key];
+    if (onProgress) onProgress(72, "Sculpting hero crystal & grain clouds\u2026");
+    await nextFrame();
+    if (seq !== buildSeq) return;
+    const nextGrains = G.buildGrains(flower, nextCfg);
 
+    if (onProgress) onProgress(78, "Growing frosted branches & ice pond\u2026");
+    await nextFrame();
+    if (seq !== buildSeq) return;
+    const frostArr = G.buildFrost(flower.frostSegs, nextCfg);
+    const nextField = G.buildField(nextCfg);
+    const nextParts = G.buildParticles(nextCfg);
+
+    if (onProgress) onProgress(85, "Uploading geometry to GPU\u2026");
+    await nextFrame();
+    if (seq !== buildSeq) return;
+    // Swap & dispose old GPU assets only after CPU generation finishes (prevents live flicker/errors!)
+    disposeSceneAssets();
+    cfg = nextCfg;
+    grains = nextGrains;
+    frostCount = frostArr.length / 4;
+    field = nextField;
+    partsObj = nextParts;
     fieldTex = makeDataTex(2, field.count, field.texData);
 
     // Full hero/crystal grain VAO (88B stride)
@@ -389,6 +407,8 @@
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, B, 64);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, B, 76);
 
+    await nextFrame();
+    if (seq !== buildSeq) return;
     // Compact field grain VAO (56B stride = -36% BW!) + CPU-culled instanced fIdx buffer
     fIdxPool = new Float32Array(field.count);
     vaoField = gl.createVertexArray();
@@ -769,8 +789,8 @@
       qualityKey = el.dataset.q;
       dynScale = 1.0; lowFpsStreak = 0; highFpsStreak = 0;
       syncQualityUI();
-      // Yield 1 tick so the clicked pill highlights immediately before rebuilding buffers
-      setTimeout(() => buildSceneAssets(qualityKey), 16);
+      // Yield 1 tick so the clicked pill highlights immediately before rebuilding buffers async
+      setTimeout(() => { buildSceneAssetsAsync(qualityKey); }, 16);
     });
   });
   document.querySelectorAll("#fxChips .chip").forEach((el) => {
@@ -1204,6 +1224,7 @@
   }
 
   function renderFrame(t) {
+    if (!cfg || !vaoGrain || !vaoField || !vaoIceMain || !vaoSprite || !hdrRT || !bgRT) return;
     const cam = computeCamera(t);
     lastCam = cam;
     const pose = G.crystalPose(t);
@@ -1527,7 +1548,6 @@
   // Non-blocking staged boot: interactive loader animates at 60 FPS while shaders & geometry prepare!
   let worldTime = 0;
   let lastNow = 0, fpsTimer = 0, fpsCount = 0;
-  const nextFrame = () => new Promise(res => requestAnimationFrame(() => setTimeout(res, 0)));
 
   (async function boot() {
     try {
@@ -1551,18 +1571,23 @@
       const allProgs = [pQuad, pBakeHgt, pBakeHgtMax, pBakeVor, pWorld, pGem, pGrain, pField, pFrost, pSprite, pIce, pDown, pUp, pFinal];
       if (extParallel) {
         let waits = 0;
-        while (waits < 90 && allProgs.some(r => !gl.getProgramParameter(r.prog, extParallel.COMPLETION_STATUS_KHR))) {
+        while (waits < 45 && allProgs.some(r => !gl.getProgramParameter(r.prog, extParallel.COMPLETION_STATUS_KHR))) {
           waits++;
           await nextFrame();
         }
       } else {
         await nextFrame();
       }
-      setLoadProgress(38, "Linking GPU pipelines\u2026");
-      await nextFrame();
-      allProgs.forEach(finishProgram);
+      // Stagger linking/reflection across tiny non-blocking slices so the loader never freezes!
+      setLoadProgress(30, "Linking GPU pipelines\u2026");
+      for (let i = 0; i < allProgs.length; i += 3) {
+        await nextFrame();
+        for (let j = i; j < Math.min(i + 3, allProgs.length); j++) finishProgram(allProgs[j]);
+        setLoadProgress(30 + Math.round((Math.min(i + 3, allProgs.length) / allProgs.length) * 16), "Linking GPU pipelines\u2026");
+      }
 
       // Pre-bake 64KB L1-cached tileable R8 value-noise LUT (exact C1 Hermite parity, ~8x faster vn()!)
+      await nextFrame();
       const nSize = 256, nData = new Uint8Array(nSize * nSize);
       const frac = (x) => x - Math.floor(x);
       for (let iy = 0; iy < nSize; iy++) {
@@ -1600,7 +1625,7 @@
       gl.useProgram(pGem.prog); gl.uniform4fv(pGem.u.PL, bodyFlat);
       gl.useProgram(pGrain.prog); gl.uniform4fv(pGrain.u.PL, bodyFlat);
 
-      setLoadProgress(60, "Sculpting frosted petals & crystal heart\u2026");
+      setLoadProgress(52, "Baking mountain horizon\u2026");
       await nextFrame();
       const hgtRawRT = makeRT(512, 512, false);
       gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRawRT.fb);
@@ -1608,17 +1633,22 @@
       gl.disable(gl.BLEND);
       gl.useProgram(pBakeHgt.prog); drawQuad();
 
+      await nextFrame();
       hgtRT = makeRT(512, 512, false);
       gl.bindFramebuffer(gl.FRAMEBUFFER, hgtRT.fb);
       gl.viewport(0, 0, 512, 512);
       gl.useProgram(pBakeHgtMax.prog); bindTex(0, hgtRawRT.tex); drawQuad();
       destroyRT(hgtRawRT);
 
+      setLoadProgress(60, "Carving frozen lake fractures\u2026");
+      await nextFrame();
       vorRT = makeRT(512, 512, true);
       gl.bindFramebuffer(gl.FRAMEBUFFER, vorRT.fb);
       gl.viewport(0, 0, 512, 512);
       gl.useProgram(pBakeVor.prog); drawQuad();
 
+      setLoadProgress(66, "Sculpting frosted petals & crystal heart\u2026");
+      await nextFrame();
       flower = G.buildFlower(21);
       maxTriCount = Math.max(...flower.parts.map(m => m.count));
       iceVerts = maxTriCount * 3;
@@ -1630,12 +1660,15 @@
       partsTex = makeDataTex(flower.parts.length, 1, partsData);
       poseData = new Float32Array(flower.parts.length * 3 * 4);
 
-      setLoadProgress(84, "Planting the 360\u00b0 pond & starlight\u2026");
-      await nextFrame();
-      buildSceneAssets(qualityKey);
+      await buildSceneAssetsAsync(qualityKey, setLoadProgress);
 
-      setLoadProgress(100, "Ready \u2014 sound & petals synchronized");
+      setLoadProgress(93, "Warming up shaders & reflections\u2026");
+      await nextFrame();
+      // Pre-warm ALL runtime D3D11 shaders (pIce, pField, pGrain, pFrost, pWorld, bloom) so Enter opens with ZERO stall!
+      renderFrame(5.5);
+      await nextFrame();
       renderFrame(0);
+      setLoadProgress(100, "Ready \u2014 sound & petals synchronized");
       experienceReady = true;
       loader.classList.add("ready");
       if (loaderTip) loaderTip.textContent = "Click anywhere or press Enter to awaken with sound";

@@ -147,11 +147,11 @@
   const SHARDS = CD.SHARDS;
   const NP = BODY.length;
 
-  function buried(p) {
+  function buriedXYZ(px, py, pz) {
     let inside = true;
     for (let i = 0; i < NP; i++) {
       const pl = BODY[i];
-      if (pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] >= pl[3] - 0.002) { inside = false; break; }
+      if (pl[0] * px + pl[1] * py + pl[2] * pz >= pl[3] - 0.002) { inside = false; break; }
     }
     if (inside) return true;
     for (let s = 0; s < SIDES.length; s++) {
@@ -159,7 +159,7 @@
       let ok = true;
       for (let i = 0; i < NP; i++) {
         const pl = S[i];
-        if (pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] >= pl[3] - 0.002) { ok = false; break; }
+        if (pl[0] * px + pl[1] * py + pl[2] * pz >= pl[3] - 0.002) { ok = false; break; }
       }
       if (ok) return true;
     }
@@ -516,12 +516,11 @@
     return { tris, triTexData, parts, frostSegs, aims };
   }
 
-  // Build grain clouds on flower + crystal edges/rime (O(1) pre-filtered pool -> ~175x faster!)
-  function buildGrains(flower, cfg) {
-    const g = makeRng(3);
+  // Cached once across preset switches (independent of quality tier -> zero wasted startup/switch CPU!)
+  let cachedEdgePool = null, cachedRimePool = null;
+  function getCrystalPools() {
+    if (cachedEdgePool && cachedRimePool) return [cachedEdgePool, cachedRimePool];
     const gr = makeRng(9);
-
-    // Precompute edge cumulative lengths once
     const edgeCDF = [];
     let esum = 0;
     for (const e of EDGES) { esum += len3(sub3(e[1], e[0])); edgeCDF.push(esum); }
@@ -531,8 +530,6 @@
       while (lo < hi) { const mid = (lo + hi) >> 1; if (cdf[mid] < r) lo = mid + 1; else hi = mid; }
       return lo;
     }
-
-    // 1. Pre-build compact unburied crystal edge pool ONCE (~12ms instead of 5,000ms!)
     const edgePool = [];
     let tries = 0;
     while (edgePool.length < 2800 && tries < 14000) {
@@ -542,7 +539,7 @@
       const px = e[0][0] + (e[1][0] - e[0][0]) * t + gr.normal(0, 0.0010);
       const py = e[0][1] + (e[1][1] - e[0][1]) * t + gr.normal(0, 0.0010);
       const pz = e[0][2] + (e[1][2] - e[0][2]) * t + gr.normal(0, 0.0010);
-      if (!buried([px, py, pz])) {
+      if (!buriedXYZ(px, py, pz)) {
         edgePool.push([px, py, pz, e[2][0] * 0.8, e[2][1] * 0.8, e[2][2] * 0.8]);
       }
     }
@@ -550,23 +547,32 @@
       const e = EDGES[0];
       edgePool.push([e[0][0], e[0][1], e[0][2], e[2][0] * 0.8, e[2][1] * 0.8, e[2][2] * 0.8]);
     }
-
-    // 2. Pre-build feathery rime point pool ONCE
     const rimePool = [];
     tries = 0;
     while (rimePool.length < 600 && tries < 6000) {
       tries++;
       const e = EDGES[gr.int(0, EDGES.length)];
       const t = gr.random();
-      const p = [e[0][0] + (e[1][0] - e[0][0]) * t, e[0][1] + (e[1][1] - e[0][1]) * t, e[0][2] + (e[1][2] - e[0][2]) * t];
-      if (buried([p[0] + e[2][0] * 0.004, p[1] + e[2][1] * 0.004, p[2] + e[2][2] * 0.004])) continue;
-      if (gr.random() > 0.25 + 0.75 * clamp(p[1] + 0.45, 0, 1)) continue;
+      const px = e[0][0] + (e[1][0] - e[0][0]) * t;
+      const py = e[0][1] + (e[1][1] - e[0][1]) * t;
+      const pz = e[0][2] + (e[1][2] - e[0][2]) * t;
+      if (buriedXYZ(px + e[2][0] * 0.004, py + e[2][1] * 0.004, pz + e[2][2] * 0.004)) continue;
+      if (gr.random() > 0.25 + 0.75 * clamp(py + 0.45, 0, 1)) continue;
       const d = normalize3([e[2][0] + gr.normal(0, 0.28), e[2][1] + 0.55 + gr.normal(0, 0.28), e[2][2] + gr.normal(0, 0.28)]);
       const len = 0.005 + 0.017 * Math.pow(gr.random(), 2);
       const u = gr.random();
       const rn = normalize3([gr.normal(), gr.normal(), gr.normal()]);
-      rimePool.push([p[0] + d[0] * len * u, p[1] + d[1] * len * u, p[2] + d[2] * len * u, rn[0] * 1.15, rn[1] * 1.15, rn[2] * 1.15]);
+      rimePool.push([px + d[0] * len * u, py + d[1] * len * u, pz + d[2] * len * u, rn[0] * 1.15, rn[1] * 1.15, rn[2] * 1.15]);
     }
+    cachedEdgePool = edgePool;
+    cachedRimePool = rimePool;
+    return [edgePool, rimePool];
+  }
+
+  // Build grain clouds on flower + crystal edges/rime (cached pools + partial Fisher-Yates -> ultra-fast!)
+  function buildGrains(flower, cfg) {
+    const g = makeRng(3);
+    const [edgePool, rimePool] = getCrystalPools();
 
     function sampleTri(cdf, total) {
       const r = g.random() * total;
@@ -639,14 +645,14 @@
       }
     }
 
-    // Build shuffled compact subset for instanced field flowers (14 floats = 56B/vert, -36% BW!)
+    // Partial Fisher-Yates shuffle: only picks fieldCount elements (~24x faster than full shuffle!)
     const FSTRIDE = 14;
-    const fieldCount = cfg.field[0][1];
+    const fieldCount = Math.min(cfg.field[0][1], totalGrains);
     const order = new Int32Array(totalGrains);
     for (let i = 0; i < totalGrains; i++) order[i] = i;
     const fg = makeRng(12);
-    for (let i = totalGrains - 1; i > 0; i--) {
-      const j = (fg.random() * (i + 1)) | 0;
+    for (let i = 0; i < fieldCount; i++) {
+      const j = i + ((fg.random() * (totalGrains - i)) | 0);
       const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
     }
     const fieldBuf = new Float32Array(fieldCount * FSTRIDE);
